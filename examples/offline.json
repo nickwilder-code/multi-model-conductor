@@ -1,0 +1,7 @@
+{
+  "budget": {"max_cost_usd": 2, "max_parallel_agents": 2},
+  "privacy": {"allow_remote_benchmarks": false, "allow_external_decision_api": false},
+  "review": {"strategy": "adaptive"},
+  "history": {"enabled": false},
+  "output": "normal"
+}

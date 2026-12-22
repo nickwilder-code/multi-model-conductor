@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.DS_Store
+*.sqlite*
+.env*
+*.zip
+capabilities.json
+resources.json
+config/local.json

@@ -1,0 +1,6 @@
+interface:
+  display_name: "多模型协同 V2"
+  short_description: "按难度和预算选择模型，协调并行开发、独立审查与断点续作"
+  default_prompt: "使用 $multi-model-conductor-v2 离线试用模型选型，展示推荐依据，暂不派发任务。"
+policy:
+  allow_implicit_invocation: true

@@ -1,0 +1,7 @@
+[
+  {"id":"design","role":"analysis","model":"demo-a","difficulty":3},
+  {"id":"api","role":"backend","model":"demo-b","difficulty":4,"depends_on":["design"]},
+  {"id":"ui","role":"frontend","model":"demo-c","difficulty":3,"depends_on":["design"]},
+  {"id":"review-a","role":"review","model":"demo-a","difficulty":4,"round":1,"depends_on":["api","ui"]},
+  {"id":"review-b","role":"review","model":"demo-d","difficulty":4,"round":1,"depends_on":["api","ui"]}
+]
