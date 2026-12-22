@@ -63,6 +63,15 @@ npx skills add "/path/to/multi-model-conductor-v2" --skill multi-model-conductor
 
 主 Agent 负责规划、协调、核验与交付；本地脚本仅负责选型、记账和只读审计；实际调用、隔离、计费与取消由宿主完成。
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/execution-flow-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/execution-flow-light.png" />
+  <img alt="Multi-Model Conductor V2 执行流程与状态机" src="assets/execution-flow-light.png" width="100%" />
+</picture>
+
+<details>
+<summary>展开文本版 Mermaid 流程图与状态机</summary>
+
 ```mermaid
 flowchart TD
     Entry["用户触发 Skill<br/>Codex $multi-model-conductor-v2 / Claude /multi-model-conductor-v2"] --> Branch{"请求类型"}
@@ -138,6 +147,8 @@ stateDiagram-v2
 
 - 终态记录若缺少真实账单（省略 `--actual`），整笔预留保持冻结，账单到达后通过 `settle RUN TASK --attempt N --actual AMOUNT` 补结。
 - 实付超过预留且配置了总预算上限时，账本会标记 `overrun` 并阻断后续新派发。
+
+</details>
 
 ## 配置和使用
 

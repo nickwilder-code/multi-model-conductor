@@ -59,6 +59,15 @@ Run `python3 install.py verify --agent codex --json` with the same target and pr
 
 The lead agent handles planning, coordination, verification and reporting. Local scripts only handle routing, ledger bookkeeping and read-only auditing. The host executes workers, isolation, billing and cancellation.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/execution-flow-dark.png" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/execution-flow-light.png" />
+  <img alt="Multi-Model Conductor V2 execution flow and state machine" src="assets/execution-flow-light.png" width="100%" />
+</picture>
+
+<details>
+<summary>Expand text-based Mermaid flow and state diagrams</summary>
+
 ```mermaid
 flowchart TD
     Entry["User invokes skill<br/>Codex $multi-model-conductor-v2 / Claude /multi-model-conductor-v2"] --> Branch{"Request type"}
@@ -134,6 +143,8 @@ stateDiagram-v2
 
 - When a terminal event has no confirmed invoice (omitting `--actual`), its full reserve stays held until `settle RUN TASK --attempt N --actual AMOUNT` runs.
 - If an actual charge exceeds its reserve and a hard budget cap is set, the ledger marks `overrun` and blocks new dispatches.
+
+</details>
 
 ## Choose a route
 
