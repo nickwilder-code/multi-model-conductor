@@ -17,7 +17,7 @@ class Case(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.cache = self.root / ".cache/multi-model-conductor-v2"
+        self.cache = self.root / ".cache/multi-model-conductor"
         self.cache.mkdir(parents=True)
 
     def cli(self, script, *args, ok=True):

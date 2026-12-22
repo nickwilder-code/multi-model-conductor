@@ -1,4 +1,4 @@
-# 多模型协同 V2
+# 多模型协同
 
 [English](README.md) · [MIT 许可证](LICENSE) · [安全说明](SECURITY.md)
 
@@ -8,7 +8,7 @@
 
 **让 Agent 安装。** 将可信 ZIP、解压目录或已发布的仓库链接交给有本地文件和终端权限的 Agent，再发送下面这句话。
 
-> 请从我提供的来源安装 multi-model-conductor-v2。先阅读根目录 INSTALL.md 和 SKILL.md，识别当前宿主，检查用户级安装。如果不存在就安装，已有不同版本请保留并告知我。最后离线验证，返回安装路径、结果和调用方式。不要派发模型任务。
+> 请从我提供的来源安装 multi-model-conductor。先阅读根目录 INSTALL.md 和 SKILL.md，识别当前宿主，检查用户级安装。如果不存在就安装，已有不同版本请保留并告知我。最后离线验证，返回安装路径、结果和调用方式。不要派发模型任务。
 
 **只想试用。** 解压后进入含 install.py 的目录，执行下方命令。需要 Python 3.9+ 和标准库 SQLite，工作区审计另需 Git。示例使用模拟模型清单，不联网、不写账本、不需要密钥。返回 verified 和 medium 表示预设推荐成功。
 
@@ -43,18 +43,18 @@ py -3 .\install.py verify --agent codex --json
 **Skills CLI**，已安装 Node.js 时，可在目标项目中指定解压目录的绝对路径。先列出可识别技能，再选择安装。加 -g 改为个人安装。该方式使用第三方工具，可能访问网络，覆盖行为由 CLI 管理。
 
 ```sh
-npx skills add "/path/to/multi-model-conductor-v2" --list
-npx skills add "/path/to/multi-model-conductor-v2" --skill multi-model-conductor-v2 -a codex -a claude-code
+npx skills add https://github.com/nickwilder-code/multi-model-conductor --list
+npx skills add https://github.com/nickwilder-code/multi-model-conductor --skill multi-model-conductor -a codex -a claude-code
 ```
 
-**Git 或手动复制**。仓库发布后，可将上面的本地路径换成真实仓库 URL，或先用 git clone 克隆可信版本再运行安装器。手动安装时将解压后包含 SKILL.md 的整个技能目录复制到 ~/.agents/skills/ 或 ~/.claude/skills/ 下。确保最终路径只有一层 multi-model-conductor-v2，不要复制 .git、密钥和本地配置。
+**Git 或手动复制**。可从 https://github.com/nickwilder-code/multi-model-conductor 克隆可信版本后运行安装器，也可将解压后包含 SKILL.md 的整个技能目录复制到 ~/.agents/skills/ 或 ~/.claude/skills/ 下。确保最终路径只有一层 multi-model-conductor，不要复制 .git、密钥和本地配置。
 
 ### 验证安装并唤起
 
 运行 `python3 install.py verify --agent codex --json`，按安装时的目标替换参数，项目安装须带相同的 --project。若宿主尚未刷新，重新打开会话再试。
 
-- Codex 输入 `$multi-model-conductor-v2 请离线演示选型，不派发任务`。
-- Claude Code 输入 `/multi-model-conductor-v2 请离线演示选型，不派发任务`。
+- Codex 输入 `$multi-model-conductor 请离线演示选型，不派发任务`。
+- Claude Code 输入 `/multi-model-conductor 请离线演示选型，不派发任务`。
 - [T3 Code](references/t3code-adapter.md) 按当前提供方安装。识别 Skill 不会自动开通其他模型或委派权限。
 
 [Agent 安装协议与状态码](INSTALL.md) · [更多试用场景](examples/README.md)
@@ -66,7 +66,7 @@ npx skills add "/path/to/multi-model-conductor-v2" --skill multi-model-conductor
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/execution-flow-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="assets/execution-flow-light.png" />
-  <img alt="Multi-Model Conductor V2 执行流程与状态机" src="assets/execution-flow-light.png" width="100%" />
+  <img alt="Multi-Model Conductor 执行流程与状态机" src="assets/execution-flow-light.png" width="100%" />
 </picture>
 
 <details>
@@ -74,7 +74,7 @@ npx skills add "/path/to/multi-model-conductor-v2" --skill multi-model-conductor
 
 ```mermaid
 flowchart TD
-    Entry["用户触发 Skill<br/>Codex $multi-model-conductor-v2 / Claude /multi-model-conductor-v2"] --> Branch{"请求类型"}
+    Entry["用户触发 Skill<br/>Codex $multi-model-conductor / Claude /multi-model-conductor"] --> Branch{"请求类型"}
 
     Branch -- "安装 / 检查 / 试用" --> Install["INSTALL.md<br/>python3 install.py check | install | verify | demo --json"]
     Install --> InstallDone["直接返回路径与状态<br/>不联网、不派发、不写账本"]
@@ -122,7 +122,7 @@ flowchart TD
 
 ### 单任务账本状态机（`run_state.py`）
 
-账本存于仓库外私有路径 `~/.local/state/multi-model-conductor-v2/ledger.sqlite3`，通过 SQLite 事务防止并发撞车、超支和重复派发。
+账本存于仓库外私有路径 `~/.local/state/multi-model-conductor/ledger.sqlite3`，通过 SQLite 事务防止并发撞车、超支和重复派发。
 
 ```mermaid
 stateDiagram-v2

@@ -1,9 +1,9 @@
 ---
-name: multi-model-conductor-v2
-description: Use for 多模型协同 V2、跨模型开发、按任务难度与预算选模型、双榜动态选型、独立交叉审查或恢复多模型任务. Use when asked to route work across models, coordinate parallel coding agents, resume a multi-model run, or arrange cross-model review. For installation and offline trials, follow INSTALL.md without dispatching workers.
+name: multi-model-conductor
+description: Use for 多模型协同、跨模型开发、按任务难度与预算选模型、双榜动态选型、独立交叉审查或恢复多模型任务. Use when asked to route work across models, coordinate parallel coding agents, resume a multi-model run, or arrange cross-model review. For installation and offline trials, follow INSTALL.md without dispatching workers.
 ---
 
-# 多模型协同 V2
+# 多模型协同
 
 仅请求安装、识别检查或试用时，先读 [安装指南](INSTALL.md)，跳过下方开发工作流。只读试用运行 python3 install.py demo --json，不联网、不派发、不写运行账本。
 

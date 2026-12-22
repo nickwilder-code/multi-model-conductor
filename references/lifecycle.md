@@ -1,6 +1,6 @@
 # 运行账本与恢复
 
-脚本只记录主控报告的事件，不会启动、查询或终止宿主任务。Python 3.9+ 标准库 SQLite 在本机串行处理每次记账，内部以 JSON 保存运行快照。使用同一系统用户和同一台主控机器。数据库在 ~/.local/state/multi-model-conductor-v2/ledger.sqlite3，独立于项目、V1 和榜单缓存。禁止放入仓库或公开分享。
+脚本只记录主控报告的事件，不会启动、查询或终止宿主任务。Python 3.9+ 标准库 SQLite 在本机串行处理每次记账，内部以 JSON 保存运行快照。使用同一系统用户和同一台主控机器。数据库在 ~/.local/state/multi-model-conductor/ledger.sqlite3，独立于项目和榜单缓存。禁止放入仓库或公开分享。
 
 ## 计划
 

@@ -1,4 +1,4 @@
-# Multi-Model Conductor V2
+# Multi-Model Conductor
 
 [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [Security](SECURITY.md)
 
@@ -8,7 +8,7 @@ A skill for coding agents that can delegate tasks. Choose a model for each task,
 
 **Ask an agent to install it.** Give a local agent with file and terminal access the trusted archive, extracted folder or published repository URL, then send this request.
 
-> Install multi-model-conductor-v2 from the source I provided. Read INSTALL.md and SKILL.md first. Identify the current host and check the user-level destination. Install if missing, preserve conflicting versions, then verify offline. Report the path, status and invocation. Do not delegate tasks.
+> Install multi-model-conductor from the source I provided. Read INSTALL.md and SKILL.md first. Identify the current host and check the user-level destination. Install if missing, preserve conflicting versions, then verify offline. Report the path, status and invocation. Do not delegate tasks.
 
 **Try without installing.** From the extracted folder run the following with Python 3.9+ and standard library SQLite. Git is required for workspace audits. The demo uses simulated capabilities and no API key, network, workers or persistent ledger. Expect verified and medium.
 
@@ -43,15 +43,15 @@ py -3 .\install.py verify --agent codex --json
 **Skills CLI.** From the target project, list the skills in the extracted directory before installing. Add -g for user scope. This third-party tool may use the network and has its own overwrite behavior.
 
 ```sh
-npx skills add "/path/to/multi-model-conductor-v2" --list
-npx skills add "/path/to/multi-model-conductor-v2" --skill multi-model-conductor-v2 -a codex -a claude-code
+npx skills add https://github.com/nickwilder-code/multi-model-conductor --list
+npx skills add https://github.com/nickwilder-code/multi-model-conductor --skill multi-model-conductor -a codex -a claude-code
 ```
 
-**Git or manual copy.** Once published, substitute the actual repository URL for the local CLI source or clone a trusted revision and run the installer. Alternatively copy the extracted skill folder directly under ~/.agents/skills/ or ~/.claude/skills/. Keep SKILL.md directly inside multi-model-conductor-v2. Exclude .git, private settings and credentials.
+**Git or manual copy.** Clone a trusted revision from https://github.com/nickwilder-code/multi-model-conductor and run the installer. Alternatively copy the extracted skill folder directly under ~/.agents/skills/ or ~/.claude/skills/. Keep SKILL.md directly inside multi-model-conductor. Exclude .git, private settings and credentials.
 
 ### Verify and invoke
 
-Run `python3 install.py verify --agent codex --json` with the same target and project flags as installation. Open a fresh session if the host has not refreshed. Try `$multi-model-conductor-v2 run the offline demo only` in Codex or `/multi-model-conductor-v2 run the offline demo only` in Claude Code. The workflow is in Chinese. For [T3 Code](references/t3code-adapter.md), install for the active provider. Discovery alone does not grant worker access.
+Run `python3 install.py verify --agent codex --json` with the same target and project flags as installation. Open a fresh session if the host has not refreshed. Try `$multi-model-conductor run the offline demo only` in Codex or `/multi-model-conductor run the offline demo only` in Claude Code. The workflow is in Chinese. For [T3 Code](references/t3code-adapter.md), install for the active provider. Discovery alone does not grant worker access.
 
 [Agent installation protocol and status codes](INSTALL.md) · [Examples](examples/README.md)
 
@@ -62,7 +62,7 @@ The lead agent handles planning, coordination, verification and reporting. Local
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/execution-flow-dark.png" />
   <source media="(prefers-color-scheme: light)" srcset="assets/execution-flow-light.png" />
-  <img alt="Multi-Model Conductor V2 execution flow and state machine" src="assets/execution-flow-light.png" width="100%" />
+  <img alt="Multi-Model Conductor execution flow and state machine" src="assets/execution-flow-light.png" width="100%" />
 </picture>
 
 <details>
@@ -70,7 +70,7 @@ The lead agent handles planning, coordination, verification and reporting. Local
 
 ```mermaid
 flowchart TD
-    Entry["User invokes skill<br/>Codex $multi-model-conductor-v2 / Claude /multi-model-conductor-v2"] --> Branch{"Request type"}
+    Entry["User invokes skill<br/>Codex $multi-model-conductor / Claude /multi-model-conductor"] --> Branch{"Request type"}
 
     Branch -- "Install / check / demo" --> Install["INSTALL.md<br/>python3 install.py check | install | verify | demo --json"]
     Install --> InstallDone["Return path and status<br/>No network, workers or ledger writes"]
@@ -118,7 +118,7 @@ flowchart TD
 
 ### Task ledger state machine (`run_state.py`)
 
-State lives outside the repository at `~/.local/state/multi-model-conductor-v2/ledger.sqlite3` and uses SQLite transactions to prevent duplicate dispatch, race conditions and budget overruns.
+State lives outside the repository at `~/.local/state/multi-model-conductor/ledger.sqlite3` and uses SQLite transactions to prevent duplicate dispatch, race conditions and budget overruns.
 
 ```mermaid
 stateDiagram-v2

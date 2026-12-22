@@ -37,7 +37,7 @@ def identifier(value):
 
 @contextmanager
 def database():
-    directory = Path.home() / ".local/state/multi-model-conductor-v2"
+    directory = Path.home() / ".local/state/multi-model-conductor"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink():
         raise ValueError("Refusing linked state directory")

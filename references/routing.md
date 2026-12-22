@@ -10,9 +10,9 @@ python3 scripts/recommend.py --offline --preset neon-astra --role implementation
 python3 -B -m unittest discover -s tests
 ```
 
-输入可用 --caps-file、--caps-json、--models 或 stdin。接受 providers 数组的宿主对象、models 对象、简写数组。--models 是逗号分隔的 provider:model 列表，不含档位。默认 JSON，可选 --format md。单榜脚本保留 top、match 命令；V2 的 match 改用统一输出结构，不兼容旧版 JSON 字段。
+输入可用 --caps-file、--caps-json、--models 或 stdin。接受 providers 数组的宿主对象、models 对象、简写数组。--models 是逗号分隔的 provider:model 列表，不含档位。默认 JSON，可选 --format md。单榜脚本保留 top、match 命令，其中 match 使用统一输出结构。
 
-配置顺序为 config/default.json、用户主动提供的可信 --config 文件、命令行选项。禁止自动加载仓库里的配置。禁止远程查榜的配置不能由 --refresh 绕过。缓存独立存放在 ~/.cache/multi-model-conductor-v2，默认六小时，离线模式只读。远程查榜仅访问固定公开榜单，不携带任务或模型列表。Jev 的开关独立，默认关闭，显式启用时使用相同 --config；用户禁止联网时不得调用。
+配置顺序为 config/default.json、用户主动提供的可信 --config 文件、命令行选项。禁止自动加载仓库里的配置。禁止远程查榜的配置不能由 --refresh 绕过。缓存独立存放在 ~/.cache/multi-model-conductor，默认六小时，离线模式只读。远程查榜仅访问固定公开榜单，不携带任务或模型列表。Jev 的开关独立，默认关闭，显式启用时使用相同 --config；用户禁止联网时不得调用。
 
 自定义配置示例：
 

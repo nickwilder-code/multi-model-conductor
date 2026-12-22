@@ -9,4 +9,4 @@
 
 - Added transactional reservations, dependency checks, interrupted-run reconciliation, late cost settlement and risk-based review panels.
 - Added optional local outcome statistics and bounded ranking adjustments, templates and offline examples.
-- Integrated dual-source routing, explicit presets, effort checks and read-only worktree audits from V2. The single-source match JSON differs from V1. V1 cleanup flags that mutate Git state are unavailable.
+- Integrated dual-source routing, explicit presets, effort checks and read-only worktree audits. Single-source `match` outputs use the unified routing schema, and cleanup commands stay read-only.

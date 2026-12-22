@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect, install or verify Multi-Model Conductor V2 without network access."""
+"""Inspect, install or verify Multi-Model Conductor without network access."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-NAME = "multi-model-conductor-v2"
+NAME = "multi-model-conductor"
 VERSION = "2.1.0-rc.2"
 ROOT = Path(__file__).resolve().parent
 FILES = """SKILL.md INSTALL.md LICENSE SECURITY.md install.py

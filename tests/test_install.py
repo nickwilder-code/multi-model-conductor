@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-NAME = "multi-model-conductor-v2"
+NAME = "multi-model-conductor"
 
 
 class Installation(unittest.TestCase):

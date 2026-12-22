@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Public arena scores. match uses the V2 routing engine."""
+"""Public arena scores. match uses the unified routing engine."""
 
 from __future__ import annotations
 from common import canon_id
@@ -15,7 +15,7 @@ from typing import Any
 
 HF_FILTER_URL = "https://datasets-server.huggingface.co/filter"
 DATASET_ID = "lmarena-ai/leaderboard-dataset"
-CACHE_DIR = os.path.expanduser("~/.cache/multi-model-conductor-v2")
+CACHE_DIR = os.path.expanduser("~/.cache/multi-model-conductor")
 ARENA_CACHE = os.path.join(CACHE_DIR, "arena_leaderboard.json")
 DEFAULT_TTL = 21600  # 6 hours
 

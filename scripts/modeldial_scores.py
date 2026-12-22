@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Public modeldial scores. match uses the V2 routing engine."""
+"""Public modeldial scores. match uses the unified routing engine."""
 
 from __future__ import annotations
 from common import canon_id
@@ -13,7 +13,7 @@ from typing import Any
 
 OVERVIEW_URL = "https://modeldial.com/data/overview.json"
 LEADERBOARD_URL = "https://modeldial.com/leaderboard/coding?axis=overall"
-CACHE_DIR = os.path.expanduser("~/.cache/multi-model-conductor-v2")
+CACHE_DIR = os.path.expanduser("~/.cache/multi-model-conductor")
 OVERVIEW_CACHE = os.path.join(CACHE_DIR, "modeldial_overview.json")
 RANKS_CACHE = os.path.join(CACHE_DIR, "modeldial_ranks.json")
 DEFAULT_TTL = 21600  # 6 hours
