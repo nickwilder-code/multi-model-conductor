@@ -24,7 +24,7 @@ python3 -B -m unittest discover -s tests
 
 | 参数 | 规则 |
 | --- | --- |
-| --role | analysis、architecture、plan_review、plan_finalization、implementation、backend、frontend、aesthetic、review、agent |
+| --role | explorer、analysis、architecture、plan_review、plan_finalization、implementation、backend、frontend、aesthetic、review、agent |
 | --difficulty | 1–5，默认 3，非整数线性插值 |
 | --goal-weights | 正能力权重归一化。backend、knowledge（别名 reasoning）、frontend、aesthetic、maintainability、agent。cost、speed 为 auto 模式总占比 |
 | --cost-weight | 0–0.8，覆盖 cost。成本与速度合计不得超过 1 |

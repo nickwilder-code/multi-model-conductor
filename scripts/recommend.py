@@ -10,11 +10,19 @@ import time
 
 import arena_scores as arena
 import modeldial_scores as dial
-from common import ROOT, canon_id, config, extract_effort_options, load_capabilities
+from common import (
+    reviewer_count,
+    ROOT,
+    canon_id,
+    config,
+    extract_effort_options,
+    load_capabilities,
+)
 
 MODES = ("auto", "quality", "economy", "fast", "custom")
 DEFAULT = dict(backend=30, knowledge=25, frontend=15, aesthetic=15, maintainability=15)
 ROLES = {
+    "explorer": dict(knowledge=45, agent=35, backend=20),
     "review": dict(maintainability=50, knowledge=30, backend=20),
     "analysis": dict(knowledge=70, backend=30),
     "frontend": dict(frontend=70, aesthetic=30),
@@ -399,15 +407,8 @@ def review_panel(result, args, policy):
     risk = args.risk or (
         "high" if args.difficulty >= 4 or result.get("panel") else "medium"
     )
-    count = {
-        "single": 1,
-        "dual": 2,
-        "adaptive": {"low": 0, "medium": 1, "high": 2, "critical": 2}[risk],
-    }[policy["strategy"]]
-    count = max(policy["min_reviewers"], min(policy["max_reviewers"], count))
-    if risk == "critical":
-        count = 2
-    elif (args.model or result.get("panel")) and not count:
+    count = reviewer_count(policy, risk)
+    if (args.model or result.get("panel")) and not count:
         count = 1
     pool = result.get("panel") or (
         [result["recommended"]] + result["alternatives"]
@@ -501,6 +502,13 @@ def main(single=None):
     try:
         cfg = config(args.config)
         args.sources = [single] if single else ["arena", "modeldial"]
+        if (
+            args.role == "explorer"
+            and not args.mode
+            and not args.preset
+            and cfg["mode"] == "auto"
+        ):
+            args.mode = "economy"
         args.mode = args.mode or ("custom" if args.preset else cfg["mode"])
         args.offline = args.offline or not cfg["privacy"]["allow_remote_benchmarks"]
         if (

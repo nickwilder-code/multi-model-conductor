@@ -2,7 +2,7 @@
 
 [English](README.md) · [MIT 许可证](LICENSE) · [安全说明](SECURITY.md)
 
-把一个需求拆成可独立验收的任务，按难度、价格和速度选择模型，再核验结果并安排独立审查。主 Agent 协调流程，宿主负责调用模型、权限、计费和取消。脚本只在本地推荐、记账及审计。
+把一个需求按复杂度与风险自适应拆成可独立验收的任务，先只读探索并生成精准 Spec 与按任务切片的上下文包，再按难度、价格和速度选择模型、核验结果并安排独立审查。主 Agent 协调流程，宿主负责调用模型、权限、计费和取消。脚本只在本地做策略选择、选型、交接校验、记账及只读审计。
 
 ## 安装与试用
 
@@ -61,7 +61,7 @@ npx skills add https://github.com/nickwilder-code/multi-model-conductor --skill 
 
 ## 执行流程
 
-主 Agent 负责规划、协调、核验与交付；本地脚本仅负责选型、记账和只读审计；实际调用、隔离、计费与取消由宿主完成。
+主 Agent 负责规划、协调、核验与交付；本地脚本负责策略选择、模型选型、交接校验、记账和只读审计；实际调用、隔离、计费与取消由宿主完成。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/execution-flow-dark.png" />
@@ -79,21 +79,21 @@ flowchart TD
     Branch -- "安装 / 检查 / 试用" --> Install["INSTALL.md<br/>python3 install.py check | install | verify | demo --json"]
     Install --> InstallDone["直接返回路径与状态<br/>不联网、不派发、不写账本"]
 
-    Branch -- "开发 / 排障 / 续作 / 评审" --> P1["阶段 1 · 规划与五维难度评分<br/>定级 L0 / L1 / L2 / L3，锁定共享契约"]
+    Branch -- "开发 / 排障 / 续作 / 评审" --> P1["阶段 1 · 自适应策略、只读探索与精准 Spec<br/>strategy.py 选 6 种策略；explorer 定位坐标；implementation-spec 固化契约"]
     P1 --> Mode{"新运行还是续作?"}
     Mode -- "新运行" --> Init["run_state.py init / add<br/>写入私有 SQLite（锁预算、依赖、并发≤3、重试≤1、审查≤2 轮）"]
-    Mode -- "续作" --> Resume["run_state.py resume<br/>核对 host_id 与工作区（状态未知严禁重派/合入/释放预留）"]
+    Mode -- "续作" --> Resume["run_state.py resume<br/>核对 host_id、--revision 与工作区（状态未知严禁重派/合入/释放预留）"]
 
     Init --> P2
     Resume --> P2
 
-    subgraph P2 ["阶段 2 · 选型、预算预留与宿主派发"]
+    subgraph P2 ["阶段 2 · 选型、上下文切片、预留与派发"]
         Caps["读取宿主可用模型与档位<br/>（不含凭证与会话内容）"] --> Rec["scripts/recommend.py 选型<br/>双榜 6h 缓存 / --offline / --preset / --model"]
         Rec --> Jev["可选 · Jev 外部裁决<br/>默认关闭；仅显式授权后发脱敏标签"]
         Jev --> Gate{"推荐非空且<br/>有可执行费用上界?"}
         Gate -- "否" --> Stop["停止派发并说明缺口<br/>不静默降级、不用榜单估价担保"]
-        Gate -- "是" --> Start["run_state.py start --reserve<br/>原子预留预算，失败不得派发"]
-        Start --> Dispatch["宿主派发（只读共享 / 并行写必隔离 worktree）<br/>run_state.py bind --host-id + 记录 resources.json"]
+        Gate -- "是" --> Start["handoff.py build/read --task 提取切片<br/>run_state.py start --reserve --revision 原子预留"]
+        Start --> Dispatch["宿主派发（禁广播整包；并行写必隔离 worktree）<br/>run_state.py bind --host-id + 记录 resources.json"]
     end
 
     P2 --> P3
@@ -108,7 +108,7 @@ flowchart TD
     P3 --> P4
 
     subgraph P4 ["阶段 4 · 整合、交叉审查与只读审计"]
-        Int["核实改动与工作区归属<br/>按授权整合，跑构建与测试"] --> Rev["recommend.py --role review --author ...<br/>low 主控 / medium 1 人 / high 2 人跨家族 / critical 2 人+专项"]
+        Int["核实改动与工作区归属<br/>按授权整合，跑构建与测试"] --> Rev["handoff.py review（仅原始需求与契约）+ recommend.py --role review<br/>low 主控 / medium 1 人 / high 2 人跨家族 / critical 2 人+专项"]
         Rev --> RevGate{"发现 Blocker / Major?"}
         RevGate -- "是（未超 2 轮）" --> Rework["回阶段 2 / 3 修复复测<br/>（独立审查 round）"]
         RevGate -- "否或已达轮次上限" --> Hist["可选 · history.py collect<br/>默认关闭；同类 ≥5 条才微调排序"]
@@ -149,6 +149,39 @@ stateDiagram-v2
 - 实付超过预留且配置了总预算上限时，账本会标记 `overrun` 并阻断后续新派发。
 
 </details>
+
+## 四项核心协同能力
+
+- **智能探索**：新增只读 `explorer` 角色（[探索模板](templates/explorer.md)）与 `handoff.py locate`，定向定位符号、调用链与测试，`auto` 模式下默认优先经济型模型；已核实的代码地图可通过 `--map-ready` 复用，避免重复搜索。
+- **精准 Spec**：按 [精准 Spec 模板](templates/implementation-spec.md) 固化原始需求、公共契约、锚点（路径/符号/行号/SHA-256）、读写范围、决策理由、非目标与验收命令。
+- **上下文复用**：通过 `handoff.py build` 在仓库外私有目录一次生成交接包，`read --task` 按任务提取最小切片并校验文件摘要与并行写入冲突；以 `--revision` 绑定到 `run_state.py start` 供中断恢复核对；`review` 仅输出原始需求与公共契约，不向审查者泄露规划私有结论。
+- **自适应协同策略**：`scripts/strategy.py` 根据难度、风险、预计轮次、探索量、上下文重叠度、Spec 完整度与宿主隔离条件选择最小可行策略，**策略（`strategy`）与模型选型（`mode`）完全解耦**。
+
+| 策略 | 适用场景 | 执行链路 |
+| --- | --- | --- |
+| `direct` | 已定位的简短修改或已有完整 Spec | 当前会话直接实施 |
+| `explore_direct` | 范围模糊但改法明确 | 只读探索 → 当前会话实施 |
+| `plan_execute` | 高风险、多模块或长任务 | 精准 Spec → 实施 |
+| `explore_plan_execute` | 陌生项目且需先定契约 | 只读探索 → 精准 Spec → 实施 |
+| `parallel_execute` | 多项独立可隔离任务（重叠 < 0.7） | 共享探索/规划 → 分片并行实施 → 整合 |
+| `independent_review` | 只读代码审查或方案复核（`--intent review`） | 原始需求 + 实际变更 → 独立审查 |
+
+### 先选策略，再做交接
+
+下面的示例均在本地执行，不联网、不派发、不记账。仅在宿主支持独立工作区且任务互不依赖时指定 `--isolated`。
+
+```sh
+# 1. 自适应选择协同策略并输出依赖计划（加 --ledger 可直接喂给 run_state.py）
+python3 scripts/strategy.py --difficulty 4 --risk high --turns 24 --exploration high \
+  --work api:backend ui:frontend --isolated
+
+# 2. 一次生成交接包，按任务提取切片，以及提取审查者公共视图
+python3 scripts/handoff.py build --repo "$REPO" --input "$PRIVATE/spec.json" --output "$PRIVATE/pack.json" --parallel
+python3 scripts/handoff.py read --repo "$CHECKOUT" --input "$PRIVATE/pack.json" --task api
+python3 scripts/handoff.py review --input "$PRIVATE/pack.json"
+```
+
+详见 [六种策略与上下文复用](references/coordination.md) 和 [精准 Spec 示例](templates/implementation-spec.md)。
 
 ## 配置和使用
 

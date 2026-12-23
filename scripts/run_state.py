@@ -206,7 +206,13 @@ def change(state, args):
         left = snap["remaining_usd"]
         if left is not None and (reserve is None or reserve > money(left)):
             raise ValueError("Missing enforceable bound or budget exhausted")
-        attempts.append(dict(reserve=reserve, started=time.time()))
+        if args.revision is not None and not re.fullmatch(
+            "[a-f0-9]{64}", args.revision
+        ):
+            raise ValueError("Expected a context pack revision")
+        attempts.append(
+            dict(reserve=reserve, started=time.time(), revision=args.revision)
+        )
         task["status"] = "running"
     elif cmd == "bind" and status in ACTIVE and "host_id" not in attempts[-1]:
         attempts[-1]["host_id"] = identifier(args.host_id)
@@ -255,6 +261,7 @@ def main():
         parser.add_argument("--" + key)
     for metric in ("attempt", "findings", "confirmed", "major"):
         parser.add_argument("--" + metric, type=int)
+    parser.add_argument("--revision")
     parser.add_argument("--output", choices=["compact", "normal", "verbose"])
     args = parser.parse_args()
     try:
@@ -292,6 +299,7 @@ def main():
             for task in result["tasks"].values():
                 attempts = task.pop("attempts")
                 task["attempt_count"] = len(attempts)
+                task["revision"] = attempts[-1].get("revision") if attempts else None
                 task["host_id"] = attempts[-1].get("host_id") if attempts else None
         print(json.dumps(result, indent=2))
     except (

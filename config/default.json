@@ -7,6 +7,7 @@
   },
   "arena_share": {
     "analysis": 0.6,
+    "explorer": 0.6,
     "architecture": 0.6,
     "implementation": 0.45,
     "backend": 0.45,

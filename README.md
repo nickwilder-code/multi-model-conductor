@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [MIT](LICENSE) · [Security](SECURITY.md)
 
-A skill for coding agents that can delegate tasks. Choose a model for each task, reserve a budget, verify results and request independent reviews. The host controls execution, permissions, billing and cancellation. The Python tools run locally and never launch models themselves.
+A skill for coding agents that can delegate tasks. Adaptively choose the smallest viable workflow, run read-only exploration, build a precise spec with task-scoped context reuse, pick a model per task, reserve a budget, verify results and request independent reviews. The host controls execution, permissions, billing and cancellation. The Python tools run locally and never launch models themselves.
 
 ## Install or try it
 
@@ -57,7 +57,7 @@ Run `python3 install.py verify --agent codex --json` with the same target and pr
 
 ## Execution flow
 
-The lead agent handles planning, coordination, verification and reporting. Local scripts only handle routing, ledger bookkeeping and read-only auditing. The host executes workers, isolation, billing and cancellation.
+The lead agent handles planning, coordination, verification and reporting. Local scripts select workflows and models, validate handoffs, maintain the ledger and perform read-only audits. The host executes workers, isolation, billing and cancellation.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/execution-flow-dark.png" />
@@ -75,21 +75,21 @@ flowchart TD
     Branch -- "Install / check / demo" --> Install["INSTALL.md<br/>python3 install.py check | install | verify | demo --json"]
     Install --> InstallDone["Return path and status<br/>No network, workers or ledger writes"]
 
-    Branch -- "Build / debug / resume / review" --> P1["Phase 1 · Plan & 5-axis difficulty<br/>Tier L0 / L1 / L2 / L3, lock shared contracts"]
+    Branch -- "Build / debug / resume / review" --> P1["Phase 1 · Adaptive strategy, exploration & precise spec<br/>strategy.py picks 1 of 6 workflows; explorer locates anchors; implementation-spec locks contracts"]
     P1 --> Mode{"New run or resume?"}
     Mode -- "New run" --> Init["run_state.py init / add<br/>Write private SQLite (budget, deps, max 3 parallel, 1 retry, 2 review rounds)"]
-    Mode -- "Resume" --> Resume["run_state.py resume<br/>Reconcile host_id & worktrees (never redispatch/merge/release unknown attempts)"]
+    Mode -- "Resume" --> Resume["run_state.py resume<br/>Reconcile host_id, --revision & worktrees (never redispatch/merge/release unknown attempts)"]
 
     Init --> P2
     Resume --> P2
 
-    subgraph P2 ["Phase 2 · Route, reserve & dispatch"]
+    subgraph P2 ["Phase 2 · Route, scoped handoff, reserve & dispatch"]
         Caps["Read host model & effort catalog<br/>(no credentials or transcripts)"] --> Rec["scripts/recommend.py<br/>Dual benchmarks (6h cache) / --offline / --preset / --model"]
         Rec --> Jev["Optional · Jev decision API<br/>Off by default; redacted labels only when authorized"]
         Jev --> Gate{"Recommendation present &<br/>enforceable cost bound?"}
         Gate -- "No" --> Stop["Stop and explain the gap<br/>No silent downgrade or ranking-price guarantees"]
-        Gate -- "Yes" --> Start["run_state.py start --reserve<br/>Atomic budget hold; fail stops dispatch"]
-        Start --> Dispatch["Host dispatch (shared for read-only / isolated worktree for parallel writes)<br/>run_state.py bind --host-id + record resources.json"]
+        Gate -- "Yes" --> Start["handoff.py build/read --task scoped brief<br/>run_state.py start --reserve --revision atomic hold"]
+        Start --> Dispatch["Host dispatch (no full-pack broadcast; isolated worktree for parallel writes)<br/>run_state.py bind --host-id + record resources.json"]
     end
 
     P2 --> P3
@@ -104,7 +104,7 @@ flowchart TD
     P3 --> P4
 
     subgraph P4 ["Phase 4 · Integrate, cross-review & read-only audit"]
-        Int["Verify ownership & real diffs<br/>Integrate as authorized, run build & tests"] --> Rev["recommend.py --role review --author ...<br/>low: lead / medium: 1 / high: 2 cross-family / critical: 2 + targeted checks"]
+        Int["Verify ownership & real diffs<br/>Integrate as authorized, run build & tests"] --> Rev["handoff.py review (public reqs only) + recommend.py --role review<br/>low: lead / medium: 1 / high: 2 cross-family / critical: 2 + targeted checks"]
         Rev --> RevGate{"Confirmed Blocker / Major?"}
         RevGate -- "Yes (under 2 rounds)" --> Rework["Loop to Phase 2 / 3 to fix & re-test<br/>(new review round)"]
         RevGate -- "No or round cap hit" --> Hist["Optional · history.py collect<br/>Off by default; >=5 matching samples to adjust scores"]
@@ -145,6 +145,39 @@ stateDiagram-v2
 - If an actual charge exceeds its reserve and a hard budget cap is set, the ledger marks `overrun` and blocks new dispatches.
 
 </details>
+
+## Four core coordination capabilities
+
+- **Smart exploration**: Read-only `explorer` role ([template](templates/explorer.md)) and `handoff.py locate` pinpoint symbols, call paths and tests, defaulting to `economy` under `auto` mode. Pass `--map-ready` to reuse verified code maps without redundant search.
+- **Precise spec**: [Implementation spec](templates/implementation-spec.md) captures original requirements, shared contracts, verified anchors (path/symbol/lines/SHA-256), write scopes, decisions, non-goals and verification commands.
+- **Context reuse**: `handoff.py build` writes a versioned context pack outside the checkout (blocking parallel write/parent collisions with `--parallel`), `read --task` extracts each worker's minimal brief and checks file digests, `run_state.py start --revision` records the revision for resume checks, and `review` returns only public requirements and contracts without private planner conclusions.
+- **Adaptive workflow strategy**: `scripts/strategy.py` picks the smallest viable workflow from difficulty, risk, estimated turns, exploration scope, overlap, spec readiness and host isolation—decoupled from model routing (`mode`).
+
+| Strategy | When to use | Flow |
+| --- | --- | --- |
+| `direct` | Short, localized edit or validated spec ready | Lead completes directly |
+| `explore_direct` | Unclear location, straightforward change | Explore → Lead implements |
+| `plan_execute` | High-risk, multi-module or long task | Precise Spec → Implement |
+| `explore_plan_execute` | Unfamiliar codebase needing contracts first | Explore → Precise Spec → Implement |
+| `parallel_execute` | Independent, isolated tasks (overlap < 0.7) | Shared explore/plan → Parallel slices → Integrate |
+| `independent_review` | Read-only review (`--intent review`) | Public requirements + real diff → Review |
+
+### Choose a workflow and build handoffs
+
+All commands below run locally without network access, worker dispatch or ledger writes. Only pass `--isolated` when the host provides isolated checkouts for independent tasks.
+
+```sh
+# 1. Pick an adaptive strategy and dependency plan (add --ledger for run_state.py)
+python3 scripts/strategy.py --difficulty 4 --risk high --turns 24 --exploration high \
+  --work api:backend ui:frontend --isolated
+
+# 2. Build a context pack once, extract per-task briefs, and generate a clean review view
+python3 scripts/handoff.py build --repo "$REPO" --input "$PRIVATE/spec.json" --output "$PRIVATE/pack.json" --parallel
+python3 scripts/handoff.py read --repo "$CHECKOUT" --input "$PRIVATE/pack.json" --task api
+python3 scripts/handoff.py review --input "$PRIVATE/pack.json"
+```
+
+See the [workflow and handoff guide](references/coordination.md) and [implementation spec](templates/implementation-spec.md).
 
 ## Choose a route
 

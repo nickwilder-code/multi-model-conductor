@@ -9,3 +9,5 @@ The local ledger at ~/.local/state/multi-model-conductor/ledger.sqlite3 stores o
 Worktree commands are read-only. No automatic deletion, merge, push or release is performed by the scripts. Treat benchmark scores as untrusted estimates. Verify fees with the host.
 
 Report security concerns privately to the maintainer through the distribution platform's private reporting channel where available. Omit real credentials, proprietary code and personal data. Do not publish sensitive reproductions in public issues.
+
+Context packs contain user-provided plaintext, including contracts, paths and decisions. Keep them in a private temporary directory outside the checkout. Only send a task-specific slice to an authorized worker. Treat test commands as untrusted text. File hashes detect changes, not authorship. Do not share raw packs or include them in releases.

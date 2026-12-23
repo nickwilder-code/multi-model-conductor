@@ -18,7 +18,8 @@ agents/openai.yaml config/default.json presets/neon-astra.json
 references/audit.md references/lifecycle.md references/routing.md references/t3code-adapter.md
 scripts/arena_scores.py scripts/common.py scripts/history.py scripts/jev_decide.py
 scripts/modeldial_scores.py scripts/recommend.py scripts/run_state.py scripts/worktree_audit.py
-templates/dashboard.md templates/reviewer.md templates/summary.md templates/worker.md""".split()
+scripts/strategy.py scripts/handoff.py references/coordination.md
+templates/explorer.md templates/implementation-spec.md templates/dashboard.md templates/reviewer.md templates/summary.md templates/worker.md""".split()
 
 
 def target(args):

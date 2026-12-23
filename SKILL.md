@@ -1,6 +1,6 @@
 ---
 name: multi-model-conductor
-description: Use for 多模型协同、跨模型开发、按任务难度与预算选模型、双榜动态选型、独立交叉审查或恢复多模型任务. Use when asked to route work across models, coordinate parallel coding agents, resume a multi-model run, or arrange cross-model review. For installation and offline trials, follow INSTALL.md without dispatching workers.
+description: Use for 多模型协同、跨模型开发、智能探索、精准 Spec 交接、上下文复用、自适应协同策略、按任务难度与预算选模型、双榜动态选型、独立交叉审查或恢复多模型任务. Use when asked to route work across models, coordinate parallel coding agents, resume a multi-model run, or arrange cross-model review. For installation and offline trials, follow INSTALL.md without dispatching workers.
 ---
 
 # 多模型协同
@@ -16,6 +16,14 @@ description: Use for 多模型协同、跨模型开发、按任务难度与预�
 按依赖拆成可独立验收的任务。每项明确角色、输入契约、允许修改的文件、禁改范围、测试命令与输出。按范围、逻辑复杂度、不确定性、风险、验证难度各评 1–5 分，取均值四舍五入到半档。风险或不确定性为 5 时至少 4。审查难度至少为 3，且不低于被审任务难度减 1。简要说明目标、假设、任务依赖与难度。
 
 按规模选 L0（直接完成）、L1（单执行者）、L2（并行模块与独立审查）、L3（高风险设计评审、实现、双审和专项验证）。并行前先锁定共享契约。进入协同后按 [运行账本与恢复](references/lifecycle.md) 建立唯一运行、任务依赖和预算。续作先 resume 核对宿主和版本，状态未知时严禁重派、合入或释放预留。
+
+### 自适应策略
+
+先判断是否值得交接。已定位的短任务优先沿用当前模型，必要时只调整可用思考档位。纯评审禁止写入。多阶段或不确定任务先读 [协同指南](references/coordination.md)，用 scripts/strategy.py 根据难度、风险、预计轮次、探索量、上下文重叠、已有 Spec 和宿主隔离条件选策略。strategy 管分工，mode 管选型。只读评审使用 --intent review。先核对用户要求和依赖；不给不能隔离的写入任务声明 --isolated。
+
+- 需要探索时按 [只读探索模板](templates/explorer.md) 用 explorer 角色定位定义、调用链、契约和测试，回传锚点与证据，丢弃检索噪声。已核实的代码地图用 --map-ready 跳过重复搜索。
+- 规划者按 [精准 Spec](templates/implementation-spec.md) 固定需求、契约和不变量，明确各任务必读坐标、写入范围、非目标、验收命令和未决项。已核实可用的 Spec 可直接复用；高风险保留方案审核。
+- 多人复用时用 scripts/handoff.py build 生成临时包；并行写入加 --parallel。执行前在目标 checkout 用 read --task 提取本人切片，禁止广播整包。以 --revision 记录到 start，恢复时复核；失配先查证和更新，不重复派发。无共享目录时内联切片。review 只输出公共验收依据，另附真实变更让审查者独立判断。
 
 ## 2. 选型和派发
 

@@ -219,3 +219,15 @@ def extract_effort_options(model_obj: dict[str, Any]) -> tuple[str | None, list[
             vals = [v for v in values if isinstance(v, str) and v and v != "_t3/empty"]
             return oid, vals
     return None, []
+
+
+def reviewer_count(policy, risk):
+    count = {
+        "single": 1,
+        "dual": 2,
+        "adaptive": {"low": 0, "medium": 1, "high": 2, "critical": 2}[risk],
+    }[policy["strategy"]]
+    count = max(policy["min_reviewers"], min(policy["max_reviewers"], count))
+    if risk == "critical":
+        count = 2
+    return count

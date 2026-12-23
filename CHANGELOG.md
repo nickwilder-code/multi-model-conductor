@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added six workflow strategies, scoped read-only exploration, verified implementation briefs, task-specific context slices and revision tracking for resumed work.
+
 ## 2.1.0-rc.2
 
 - Added a local installer with machine-readable discovery, preview, conflict checks, project scope and offline verification.

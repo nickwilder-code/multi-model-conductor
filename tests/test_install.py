@@ -46,6 +46,59 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.invoke("install", code=2)["status"], "conflict")
         self.assertEqual((self.dest / "SKILL.md").read_text(), "user")
 
+    def test_installed_coordination_example(self):
+        self.invoke("install", "--agent", "codex")
+        self.invoke("verify", "--agent", "codex")
+
+        def run(script, *args):
+            return json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-B", self.dest / "scripts" / script, *args],
+                    cwd=self.home,
+                    env=self.env,
+                    text=True,
+                )
+            )
+
+        plan = run("strategy.py", "--work", "api:backend", "--risk", "high")
+        self.assertIn("api", [task["id"] for task in plan["tasks"]])
+        template = (self.dest / "templates/implementation-spec.md").read_text(
+            encoding="utf-8"
+        )
+        spec = self.home / "spec.json"
+        spec.write_text(template.split("```json")[1].split("```")[0], encoding="utf-8")
+        repo, checkout = self.home / "source", self.home / "worker"
+        for folder in (repo, checkout):
+            folder.mkdir()
+            (folder / "service.py").write_text("def lookup():\n    return 2\n")
+        pack = self.home / "pack.json"
+        built = run(
+            "handoff.py",
+            "build",
+            "--repo",
+            repo,
+            "--input",
+            spec,
+            "--output",
+            pack,
+            "--parallel",
+        )
+        brief = run(
+            "handoff.py",
+            "read",
+            "--repo",
+            checkout,
+            "--input",
+            pack,
+            "--task",
+            "api",
+            "--revision",
+            built["revision"],
+        )
+        self.assertEqual(brief["task_id"], "api")
+        review = run("handoff.py", "review", "--input", pack)
+        self.assertEqual(set(review), {"requirement", "contracts", "acceptance"})
+
     def test_claude_project(self):
         self.env["CLAUDECODE"] = "1"
         project = self.home / "my project"
