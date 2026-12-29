@@ -327,3 +327,34 @@ class Pack(Case):
             "0" * 64,
             ok=False,
         )
+
+    def test_read_warns_when_more_than_five_files(self):
+        self.build()
+        self.assertNotIn("warnings", self.read("api"))
+        self.output.unlink()
+        anchors = {}
+        refs = []
+        for i in range(6):
+            name = f"mod_{i}.py"
+            (self.repo / name).write_text(f"def fn_{i}():\n    return {i}\n")
+            key = f"a{i}"
+            anchors[key] = dict(
+                path=name, symbol=f"fn_{i}", lines=[1, 2], purpose="core"
+            )
+            refs.append(key)
+        self.spec["anchors"] = anchors
+        self.spec["tasks"] = {
+            "big": dict(
+                goal="touch many",
+                read=refs,
+                writes=["mod_0.py"],
+                decisions=["keep api"],
+                non_goals=["no db"],
+                steps=["edit"],
+                tests=[dict(command="python -m unittest", expect="pass")],
+            )
+        }
+        self.build()
+        brief = self.read("big")
+        self.assertIn("warnings", brief)
+        self.assertIn("6 files", brief["warnings"][0])

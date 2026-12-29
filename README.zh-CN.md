@@ -153,9 +153,10 @@ stateDiagram-v2
 ## 四项核心协同能力
 
 - **智能探索**：新增只读 `explorer` 角色（[探索模板](templates/explorer.md)）与 `handoff.py locate`，定向定位符号、调用链与测试，`auto` 模式下默认优先经济型模型；已核实的代码地图可通过 `--map-ready` 复用，避免重复搜索。
-- **精准 Spec**：按 [精准 Spec 模板](templates/implementation-spec.md) 固化原始需求、公共契约、锚点（路径/符号/行号/SHA-256）、读写范围、决策理由、非目标与验收命令。
+- **精准 Spec**：按 [精准 Spec 模板](templates/implementation-spec.md) 固化原始需求、公共契约、锚点（路径/符号/行号/SHA-256）、读写范围、决策理由、非目标与验收命令；单任务必读文件建议锁定在 3–5 个核心文件内，超过 5 个时 `handoff.py read` 会输出软警告。
 - **上下文复用**：通过 `handoff.py build` 在仓库外私有目录一次生成交接包，`read --task` 按任务提取最小切片并校验文件摘要与并行写入冲突；以 `--revision` 绑定到 `run_state.py start` 供中断恢复核对；`review` 仅输出原始需求与公共契约，不向审查者泄露规划私有结论。
-- **自适应协同策略**：`scripts/strategy.py` 根据难度、风险、预计轮次、探索量、上下文重叠度、Spec 完整度与宿主隔离条件选择最小可行策略，**策略（`strategy`）与模型选型（`mode`）完全解耦**。
+- **自适应协同策略**：`scripts/strategy.py` 根据难度、风险、预计轮次、探索量、上下文重叠度、Spec 完整度与宿主隔离条件选择最小可行策略（≤5 轮沿用当前模型只调 `effort`，6–15 轮前置探索后优先 `explore_direct`，>15 轮或规划/执行存在明显价差时再做精准 Spec 跨模型接力），**策略（`strategy`）与模型选型（`mode`）完全解耦**。
+- **子任务内部自主子代理**：默认开启（`subdelegation.enabled: true`，`max_depth: 1`，单任务最多 3 个）；主控显式授权后，子模型可在自身写入边界与预算内开启内部子代理并自主选型，自行核验整合后回传清单。
 
 | 策略 | 适用场景 | 执行链路 |
 | --- | --- | --- |

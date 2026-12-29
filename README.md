@@ -149,9 +149,10 @@ stateDiagram-v2
 ## Four core coordination capabilities
 
 - **Smart exploration**: Read-only `explorer` role ([template](templates/explorer.md)) and `handoff.py locate` pinpoint symbols, call paths and tests, defaulting to `economy` under `auto` mode. Pass `--map-ready` to reuse verified code maps without redundant search.
-- **Precise spec**: [Implementation spec](templates/implementation-spec.md) captures original requirements, shared contracts, verified anchors (path/symbol/lines/SHA-256), write scopes, decisions, non-goals and verification commands.
+- **Precise spec**: [Implementation spec](templates/implementation-spec.md) captures original requirements, shared contracts, verified anchors (path/symbol/lines/SHA-256), write scopes, decisions, non-goals and verification commands. Aim for 3–5 core read files per task (`handoff.py read` emits a soft warning above 5 files).
 - **Context reuse**: `handoff.py build` writes a versioned context pack outside the checkout (blocking parallel write/parent collisions with `--parallel`), `read --task` extracts each worker's minimal brief and checks file digests, `run_state.py start --revision` records the revision for resume checks, and `review` returns only public requirements and contracts without private planner conclusions.
-- **Adaptive workflow strategy**: `scripts/strategy.py` picks the smallest viable workflow from difficulty, risk, estimated turns, exploration scope, overlap, spec readiness and host isolation—decoupled from model routing (`mode`).
+- **Adaptive workflow strategy**: `scripts/strategy.py` picks the smallest viable workflow from difficulty, risk, estimated turns, exploration scope, overlap, spec readiness and host isolation (≤5 turns stay in-session and adjust `effort` only; 6–15 turns prefer `explore_direct` after light exploration; >15 turns or clear planner/executor price gaps justify cross-model Spec handoff)—decoupled from model routing (`mode`).
+- **Bounded worker sub-delegation**: Enabled by default (`subdelegation.enabled: true`, `max_depth: 1`, up to 3 subagents per task). When explicitly authorized by the lead, workers may spawn internal subagents with autonomous model selection inside their assigned write scope and budget, verifying and summarizing results on return.
 
 | Strategy | When to use | Flow |
 | --- | --- | --- |

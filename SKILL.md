@@ -19,7 +19,7 @@ description: Use for 多模型协同、跨模型开发、智能探索、精准 S
 
 ### 自适应策略
 
-先判断是否值得交接。已定位的短任务优先沿用当前模型，必要时只调整可用思考档位。纯评审禁止写入。多阶段或不确定任务先读 [协同指南](references/coordination.md)，用 scripts/strategy.py 根据难度、风险、预计轮次、探索量、上下文重叠、已有 Spec 和宿主隔离条件选策略。strategy 管分工，mode 管选型。只读评审使用 --intent review。先核对用户要求和依赖；不给不能隔离的写入任务声明 --isolated。
+先判断是否值得交接。≤5 轮短任务处于缓存失效惩罚区，优先沿用当前模型并只调整可用思考档位；6–15 轮且已前置探索、无需并行时优先 `explore_direct` 一穿到底；>15 轮或规划与执行模型存在明显能力/价差时再做精准 Spec 跨模型接力（无明显价差且非并行隔离写任务时不强行交接）。纯评审禁止写入。多阶段或不确定任务先读 [协同指南](references/coordination.md)，用 scripts/strategy.py 根据难度、风险、预计轮次、探索量、上下文重叠、已有 Spec 和宿主隔离条件选策略。strategy 管分工，mode 管选型。只读评审使用 --intent review。先核对用户要求和依赖；不给不能隔离的写入任务声明 --isolated。
 
 - 需要探索时按 [只读探索模板](templates/explorer.md) 用 explorer 角色定位定义、调用链、契约和测试，回传锚点与证据，丢弃检索噪声。已核实的代码地图用 --map-ready 跳过重复搜索。
 - 规划者按 [精准 Spec](templates/implementation-spec.md) 固定需求、契约和不变量，明确各任务必读坐标、写入范围、非目标、验收命令和未决项。已核实可用的 Spec 可直接复用；高风险保留方案审核。

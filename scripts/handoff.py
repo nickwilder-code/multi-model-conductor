@@ -206,7 +206,7 @@ def extract(root, data, task_id):
             "Stale anchor " + key + "; recheck code and rebuild",
         )
         scoped[key] = row
-    return dict(
+    out = dict(
         shared,
         revision=rev,
         base_commit=data["base_commit"],
@@ -214,6 +214,12 @@ def extract(root, data, task_id):
         task=task,
         anchors=scoped,
     )
+    read_files = {row["path"] for row in scoped.values()}
+    if len(read_files) > 5:
+        out["warnings"] = [
+            f"Task references {len(read_files)} files (recommended: 3-5 core files); consider narrowing anchors or splitting the task"
+        ]
+    return out
 
 
 def main():
