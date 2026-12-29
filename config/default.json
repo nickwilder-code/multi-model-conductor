@@ -32,6 +32,11 @@
     "prefer_cross_family": true,
     "avoid_author_model": true
   },
+  "subdelegation": {
+    "enabled": true,
+    "max_depth": 1,
+    "max_subagents_per_task": 3
+  },
   "history": {
     "enabled": false
   },

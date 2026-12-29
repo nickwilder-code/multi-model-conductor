@@ -53,6 +53,15 @@ def config(path=None):
         or not 0 <= r["min_reviewers"] <= r["max_reviewers"] <= 2
     ):
         raise ValueError("Invalid review policy")
+    sd = cfg["subdelegation"]
+    if (
+        type(sd["enabled"]) is not bool
+        or type(sd["max_depth"]) is not int
+        or not 0 <= sd["max_depth"] <= 3
+        or type(sd["max_subagents_per_task"]) is not int
+        or not 1 <= sd["max_subagents_per_task"] <= 10
+    ):
+        raise ValueError("Invalid subdelegation policy")
     if any(
         type(v) is not bool
         for v in (

@@ -51,3 +51,11 @@ python3 scripts/handoff.py review --input "$PRIVATE/pack.json"
 - 把 read 返回的 revision 用 run_state.py start RUN TASK --revision HASH 记录，预算参数照常传入。恢复或重试时用 read --revision HASH 校验原版本。执行中已经改过的文件自然会失配，先核实宿主进展和改动，禁止直接重派。契约变化时停下受影响的任务，重验并生成新包，替换失效的切片。摘要用于检测漂移，不提供真实性保证。
 - review 只返回原始需求、公共契约和验收条件。主控另附实际变更版本和范围，要求审查者独立核实原始需求。不要给出规划者私有结论、其他审查意见或执行者的排除清单。
 - 仅一次交接或无文件共享能力时可直接内联同结构的文字，无需落盘。一次性包在交付后按用户数据保留要求处理，不执行批量清理。
+
+## 4. 子任务内部自主子代理
+
+当 `config/default.json` 中的 `subdelegation.enabled` 为 `true`（默认开启，`max_depth=1`、`max_subagents_per_task=3`）且宿主支持子代理/委派时，主控可在 [执行模板](../templates/worker.md) 中显式授权子模型在其任务内部开启子代理并自主选型：
+
+- **自主选型**：子模型可按内部子任务角色（如 `explorer`、`implementation`、`review`）和难度调用 `scripts/recommend.py`（继承主控的 `--mode`、`--offline`、隐私及用户指定模型约束）或从宿主可用模型中选择合适的模型与档位。
+- **硬边界**：不得扩大主控分配的写入文件范围、不得私自更改共享契约、不得突破主控预算或跳过用户指定模型限制；达到 `max_depth` 后禁止继续嵌套派发。
+- **隔离与回传**：只读子代理可并行；并行写入必须由宿主隔离，否则串行执行。子模型负责核验整合内部子代理输出，并在回传中报告子代理角色、模型、结果与已知费用/入口。如需禁用，在可信 `--config` 中设置 `{"subdelegation":{"enabled":false}}`。

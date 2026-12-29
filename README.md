@@ -89,7 +89,7 @@ flowchart TD
         Jev --> Gate{"Recommendation present &<br/>enforceable cost bound?"}
         Gate -- "No" --> Stop["Stop and explain the gap<br/>No silent downgrade or ranking-price guarantees"]
         Gate -- "Yes" --> Start["handoff.py build/read --task scoped brief<br/>run_state.py start --reserve --revision atomic hold"]
-        Start --> Dispatch["Host dispatch (no full-pack broadcast; isolated worktree for parallel writes)<br/>run_state.py bind --host-id + record resources.json"]
+        Start --> Dispatch["Host dispatch (no full-pack broadcast; isolated worktree for parallel writes)<br/>When authorized, workers may spawn bounded subagents (depth<=1, <=3) with autonomous model selection; bind --host-id + resources.json"]
     end
 
     P2 --> P3

@@ -93,7 +93,7 @@ flowchart TD
         Jev --> Gate{"推荐非空且<br/>有可执行费用上界?"}
         Gate -- "否" --> Stop["停止派发并说明缺口<br/>不静默降级、不用榜单估价担保"]
         Gate -- "是" --> Start["handoff.py build/read --task 提取切片<br/>run_state.py start --reserve --revision 原子预留"]
-        Start --> Dispatch["宿主派发（禁广播整包；并行写必隔离 worktree）<br/>run_state.py bind --host-id + 记录 resources.json"]
+        Start --> Dispatch["宿主派发（禁广播整包；并行写必隔离 worktree）<br/>授权后子模型可开内部子代理（depth≤1、≤3）并自主选型；bind --host-id + resources.json"]
     end
 
     P2 --> P3

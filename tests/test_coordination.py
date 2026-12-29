@@ -72,6 +72,33 @@ class Strategy(Case):
         )
         self.assertEqual(result["mode"], "economy")
 
+    def test_subdelegation_config_validation(self):
+        import common
+
+        default_cfg = common.config()
+        self.assertEqual(
+            default_cfg["subdelegation"],
+            {"enabled": True, "max_depth": 1, "max_subagents_per_task": 3},
+        )
+        good = self.root / "good.json"
+        good.write_text(
+            json.dumps(
+                {"subdelegation": {"enabled": False, "max_depth": 0, "max_subagents_per_task": 1}}
+            )
+        )
+        self.assertFalse(common.config(good)["subdelegation"]["enabled"])
+        for bad_sd in [
+            {"enabled": "yes"},
+            {"max_depth": -1},
+            {"max_depth": 4},
+            {"max_subagents_per_task": 0},
+            {"max_subagents_per_task": 11},
+        ]:
+            bad = self.root / "bad.json"
+            bad.write_text(json.dumps({"subdelegation": bad_sd}))
+            with self.assertRaises(ValueError):
+                common.config(bad)
+
     def test_limits(self):
         cfg = self.root / "cfg.json"
         cfg.write_text('{"budget":{"max_total_tasks":1}}')
