@@ -143,12 +143,34 @@ def _read_regular_text_file(path_str):
     return raw.decode("utf-8")
 
 
+def _read_bounded_stdin_text():
+    """Read at most MAX_JSON_BYTES bytes from stdin without blocking past the cap."""
+    buf = getattr(sys.stdin, "buffer", None)
+    if buf is not None:
+        chunks = []
+        total = 0
+        limit = MAX_JSON_BYTES + 1
+        while total < limit:
+            chunk = buf.read(limit - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        if total > MAX_JSON_BYTES:
+            raise ValueError("JSON input exceeds 2 MiB limit")
+        return b"".join(chunks).decode("utf-8")
+    text = sys.stdin.read(MAX_JSON_BYTES + 1)
+    if len(text.encode("utf-8")) > MAX_JSON_BYTES:
+        raise ValueError("JSON input exceeds 2 MiB limit")
+    return text
+
+
 def _parse_json_spec(raw, *, allow_file=False, strict=False, label="input"):
     if raw is None:
         raise ValueError(f"Missing --{label}")
     loader = _strict_json_loads if strict else json.loads
     if raw == "-":
-        text = sys.stdin.read(MAX_JSON_BYTES + 1) if strict else sys.stdin.read()
+        text = _read_bounded_stdin_text() if strict else sys.stdin.read()
         return loader(text)
     stripped = raw.lstrip()
     if stripped.startswith(("{", "[")):
@@ -157,6 +179,41 @@ def _parse_json_spec(raw, *, allow_file=False, strict=False, label="input"):
         text = _read_regular_text_file(raw) if strict else Path(raw).read_text(encoding="utf-8")
         return loader(text)
     return loader(raw)
+
+
+def _ledger_path():
+    env_dir = os.getenv("CONDUCTOR_STATE_DIR")
+    directory = (
+        Path(env_dir).expanduser()
+        if env_dir
+        else Path.home() / ".local/state/multi-model-conductor"
+    )
+    return directory, directory / "ledger.sqlite3"
+
+
+def _peek_is_v3(run_name):
+    """Best-effort read-only check of whether an existing run uses Runtime V3.
+    Used outside write transactions so V2 vs V3 stdin/CLI handling stays isolated."""
+    if not isinstance(run_name, str):
+        return False
+    try:
+        run_id = identifier(run_name)
+    except ValueError:
+        return False
+    directory, path = _ledger_path()
+    if directory.is_symlink() or path.is_symlink() or not path.is_file():
+        return False
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2)
+        try:
+            row = db.execute("SELECT data FROM runs WHERE id=?", (run_id,)).fetchone()
+        finally:
+            db.close()
+        if not row:
+            return False
+        return _is_v3(json.loads(row[0]))
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        return False
 
 
 def _host_unknown(task):
@@ -175,12 +232,7 @@ def _is_validly_verified_v3(task_id, task):
 
 @contextmanager
 def database():
-    env_dir = os.getenv("CONDUCTOR_STATE_DIR")
-    directory = (
-        Path(env_dir).expanduser()
-        if env_dir
-        else Path.home() / ".local/state/multi-model-conductor"
-    )
+    directory, path = _ledger_path()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink():
         raise ValueError("Refusing linked state directory")
@@ -756,8 +808,8 @@ def _format_output(result, output_arg, is_v3):
     return result
 
 
-def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+def build_parser(*, allow_abbrev=False):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=allow_abbrev)
     parser.add_argument(
         "command",
         choices=(
@@ -841,7 +893,12 @@ def execute_command(args):
     if args.command == "add":
         if raw_plan is None:
             raise ValueError("Missing --plan")
-        plan_text = sys.stdin.read(MAX_JSON_BYTES + 1) if raw_plan == "-" else raw_plan
+        if raw_plan == "-":
+            plan_text = (
+                _read_bounded_stdin_text() if _peek_is_v3(run) else sys.stdin.read()
+            )
+        else:
+            plan_text = raw_plan
     else:
         plan_text = None
 
@@ -962,8 +1019,7 @@ SINGLETON_VALUE_OPTS = frozenset(
 )
 
 
-def parse_cli_args(argv=None):
-    raw = list(sys.argv[1:] if argv is None else argv)
+def _parse_v3_cli_args(raw):
     filtered = []
     explicit_task_id = None
     seen_opts = set()
@@ -1003,11 +1059,39 @@ def parse_cli_args(argv=None):
             seen_opts.add(tok)
         filtered.append(tok)
         i += 1
-    parser = build_parser()
+    parser = build_parser(allow_abbrev=False)
     args = parser.parse_args(filtered)
     if explicit_task_id is not None:
         args.task_id = explicit_task_id
     return parser, args
+
+
+def _needs_strict_v3_parsing(raw):
+    for tok in raw:
+        if tok == "--":
+            break
+        if tok in ("--runtime-v3", "--task-id") or tok.startswith("--task-id="):
+            return True
+        if tok in ("-h", "--help"):
+            return False
+    probe_parser = build_parser(allow_abbrev=True)
+    try:
+        probe, _extras = probe_parser.parse_known_args(raw)
+    except SystemExit:
+        return False
+    if probe.command in ("next", "invalidate"):
+        return True
+    if probe.command == "init":
+        return bool(probe.runtime_v3)
+    return _peek_is_v3(probe.run)
+
+
+def parse_cli_args(argv=None):
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if _needs_strict_v3_parsing(raw):
+        return _parse_v3_cli_args(raw)
+    parser = build_parser(allow_abbrev=True)
+    return parser, parser.parse_args(raw)
 
 
 def main():

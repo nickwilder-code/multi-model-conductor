@@ -1005,6 +1005,113 @@ class RuntimeV3(Case):
         # Only a's sample retracted; b's unchanged exhausted-failure sample remains
         self.assertEqual([r["model"] for r in self.cli("history", "report")], ["demom2"])
 
+    def test_final_recheck_byte_bounded_stdin_and_v2_stdin_and_cli_compat(self):
+        """Final recheck F1/F2/F3: multibyte UTF-8 open-pipe byte limit on V3
+        init/add/verify, full non-truncated V2 add stdin >2 MiB, and V2 CLI
+        abbreviation/repeat tolerance isolated from V3 strict parsing."""
+        limit = run_state.MAX_JSON_BYTES  # 2,097,152 bytes
+        # 2,097,153 UTF-8 bytes with only 2,097,151 characters (1 three-byte char + ASCII)
+        mb_over = "中".encode("utf-8") + (b" " * (limit + 1 - 3))
+        self.assertEqual(len(mb_over), limit + 1)
+        self.assertEqual(len(mb_over.decode("utf-8")), limit - 1)
+
+        def assert_open_pipe_rejects_promptly(cmd_args):
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(S / "run_state.py"), *cmd_args],
+                cwd=self.root,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=dict(os.environ, HOME=str(self.root)),
+            )
+            try:
+                try:
+                    proc.stdin.write(mb_over)
+                    proc.stdin.flush()
+                except BrokenPipeError:
+                    pass
+                # Leave stdin open to prove rejection does NOT wait for EOF
+                rc = proc.wait(timeout=3)
+                stderr = proc.stderr.read().decode("utf-8", errors="replace")
+                self.assertNotEqual(rc, 0)
+                self.assertNotIn("Traceback", stderr)
+                self.assertIn("2 MiB", stderr)
+            finally:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+                proc.stdout.close()
+                proc.stderr.close()
+
+        # F1: multibyte UTF-8 >2 MiB rejected promptly on open pipe for init, add, verify
+        assert_open_pipe_rejects_promptly(["init", "mb-init", "--runtime-v3", "--plan", "-"])
+
+        self.init_v3(run="mb-v3")
+        assert_open_pipe_rejects_promptly(
+            ["add", "mb-v3", "--plan", "-", "--event-id", "e-mb-add", "--expected-seq", "1"]
+        )
+        self.v3("start", "api", "--event-id", "e1", "--expected-seq", "1", run="mb-v3")
+        self.v3("bind", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2", run="mb-v3")
+        self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A, "--event-id", "e3", "--expected-seq", "3", run="mb-v3")
+        assert_open_pipe_rejects_promptly(
+            [
+                "verify", "mb-v3", "api", "--attempt", "1", "--artifact", ART_A,
+                "--evidence", "-", "--event-id", "e4", "--expected-seq", "4",
+            ]
+        )
+
+        # Exact 2 MiB valid UTF-8 JSON on V3 init succeeds after EOF
+        payload_bytes = json.dumps(self.plan).encode("utf-8")
+        exact_2mib = (b" " * (limit - len(payload_bytes))) + payload_bytes
+        self.assertEqual(len(exact_2mib), limit)
+        proc_ok = subprocess.run(
+            [sys.executable, "-B", str(S / "run_state.py"), "init", "mb-exact", "--runtime-v3", "--plan", "-"],
+            cwd=self.root,
+            input=exact_2mib,
+            capture_output=True,
+            env=dict(os.environ, HOME=str(self.root)),
+        )
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stderr.decode("utf-8", errors="replace"))
+
+        # F2: V2 add --plan - must NOT truncate >2 MiB valid or malformed inputs
+        self.cli("run_state", "init", "v2-big", "--plan", '[{"id":"a"}]')
+        v2_valid = (b" " * (limit + 10)) + b'[{"id":"b"}]'
+        proc_v2_ok = subprocess.run(
+            [sys.executable, "-B", str(S / "run_state.py"), "add", "v2-big", "--plan", "-"],
+            cwd=self.root,
+            input=v2_valid,
+            capture_output=True,
+            env=dict(os.environ, HOME=str(self.root)),
+        )
+        self.assertEqual(proc_v2_ok.returncode, 0, proc_v2_ok.stderr.decode("utf-8", errors="replace"))
+        self.assertIn("b", json.loads(proc_v2_ok.stdout.decode("utf-8"))["statuses"])
+
+        prefix = b'[{"id":"c"}]'
+        v2_malformed = prefix + (b" " * (limit + 1 - len(prefix))) + b"not-json"
+        proc_v2_bad = subprocess.run(
+            [sys.executable, "-B", str(S / "run_state.py"), "add", "v2-big", "--plan", "-"],
+            cwd=self.root,
+            input=v2_malformed,
+            capture_output=True,
+            env=dict(os.environ, HOME=str(self.root)),
+        )
+        self.assertNotEqual(proc_v2_bad.returncode, 0)
+        self.assertNotIn("c", self.cli("run_state", "resume", "v2-big")["statuses"])
+
+        # F3: V2 keeps baseline abbreviation & repeated-flag tolerance while V3 stays strict
+        v2_abbr = self.cli("run_state", "init", "v2-abbr", "--pl", '[{"id":"a"}]')
+        self.assertEqual(list(v2_abbr["statuses"]), ["a"])
+        v2_rep = self.cli("run_state", "init", "v2-rep", "--plan", '[{"id":"a"}]', "--plan", '[{"id":"b"}]')
+        self.assertEqual(list(v2_rep["statuses"]), ["b"])
+        # V3 still rejects abbreviated --runtime-v, --pl, and repeated --plan
+        self.v3("init", "--runtime-v", "--plan", json.dumps(self.plan), run="v3-abbr1", ok=False)
+        self.v3("init", "--runtime-v3", "--pl", json.dumps(self.plan), run="v3-abbr2", ok=False)
+        self.v3("init", "--runtime-v3", "--plan", json.dumps(self.plan), "--plan", json.dumps(self.plan), run="v3-rep", ok=False)
+
     def test_v3_add_validates_order_and_history_excludes_stale(self):
         plan = [
             {"id": "api", "role": "backend", "model": "demo-m1", "difficulty": 4, "effort": "high",
