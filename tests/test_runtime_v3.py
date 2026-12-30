@@ -848,6 +848,163 @@ class RuntimeV3(Case):
         added = self.cli("run_state", "add", "v2-tol", "ignored-pos", "--plan", '[{"id":"b"}]')
         self.assertEqual(sorted(added["statuses"]), ["a", "b"])
 
+    def test_r2_stored_verification_tampering_rejected_uniformly(self):
+        """F1-R2 Major 1 & 2 / F2-NEW-1: tampered stored verification records
+        (zeroed digest, blank ref, bool attempt, invalid verifier, extra field,
+        unhashable check id) all trigger reconcile_unknown, block dependent start,
+        and retract/skip history samples without crashing."""
+        import hashlib
+
+        plan = [
+            {"id": "api", "role": "backend", "model": "demo-m1", "difficulty": 4, "effort": "high",
+             "depends_on": [], "writes": ["src/api/"], "checks": ["unit"]},
+            {"id": "ui", "role": "frontend", "model": "demo-m2", "difficulty": 3, "effort": "medium",
+             "depends_on": ["api"], "writes": ["src/ui/"], "checks": ["e2e"]},
+        ]
+
+        def recompute_digest(ver):
+            body = {k: ver[k] for k in ("task", "attempt", "artifact", "checks", "verifier")}
+            return hashlib.sha256(
+                json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("utf-8")
+            ).hexdigest()
+
+        mutations = [
+            ("zeroed_digest", lambda v: v.update(evidence_digest="0" * 64)),
+            ("blank_ref", lambda v: (v["checks"][0].update(ref="   "), v.update(evidence_digest=recompute_digest(v)))),
+            ("bool_attempt", lambda v: (v.update(attempt=True), v.update(evidence_digest=recompute_digest(v)))),
+            ("invalid_verifier", lambda v: (v.update(verifier="bad verifier!"), v.update(evidence_digest=recompute_digest(v)))),
+            ("extra_field", lambda v: v.update(smuggled="x")),
+            ("unhashable_check_id", lambda v: v["checks"][0].update(id=[])),
+        ]
+
+        for idx, (label, mutate) in enumerate(mutations):
+            with self.subTest(mutation=label):
+                rname = f"r-tamper-{idx}"
+                self.init_v3(plan, run=rname, config_path=self.settings)
+                self.v3("start", "api", "--reserve", "0.2", "--event-id", "e1", "--expected-seq", "1", run=rname)
+                self.v3("bind", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2", run=rname)
+                self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A, "--actual", "0.1", "--event-id", "e3", "--expected-seq", "3", run=rname)
+                ev = make_evidence("api", 1, ART_A, [{"id": "unit", "result": "pass", "ref": "ref-1"}])
+                self.v3("verify", "api", "--attempt", "1", "--artifact", ART_A, "--evidence", json.dumps(ev), "--event-id", "e4", "--expected-seq", "4", run=rname)
+                # Collect valid sample first
+                self.assertEqual(self.cli("history", "collect", rname, "--config", self.settings)["added"], 1)
+
+                # Mutate stored verification directly in SQLite
+                conn = sqlite3.connect(self.ledger_db())
+                st = json.loads(conn.execute("SELECT data FROM runs WHERE id=?", (rname,)).fetchone()[0])
+                mutate(st["tasks"]["api"]["attempts"][-1]["verification"])
+                conn.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(st), rname))
+                conn.commit()
+                conn.close()
+
+                # next must emit reconcile_unknown (never done or error)
+                nxt = self.v3("next", run=rname)
+                self.assertEqual(
+                    nxt["actions"],
+                    [{"kind": "reconcile_unknown", "task": "api", "reason": "verified_without_valid_evidence"}],
+                )
+                # dependent start must be blocked
+                self.v3("start", "ui", "--reserve", "0.2", "--event-id", "e5", "--expected-seq", "5", run=rname, ok=False)
+                # history collect must retract previous sample cleanly without raising TypeError
+                self.assertEqual(self.cli("history", "collect", rname, "--config", self.settings)["added"], 0)
+                self.cli("history", "reset", "--apply")
+
+    def test_r2_explicit_unknown_host_recovery_and_cli_ambiguity_and_depth_and_retract(self):
+        """F1-R2 Major 3, Minor 1/2/3 & F2-NEW-2: explicit unknown host recovery,
+        boundary recursion depth, duplicate/abbreviated CLI flags, and changed-only
+        sample retraction on invalidate."""
+        plan = [
+            {"id": "a", "role": "backend", "model": "demo-m1", "depends_on": [], "writes": ["src/a/"], "checks": ["u"]},
+            {"id": "b", "role": "backend", "model": "demo-m2", "depends_on": [], "writes": ["src/b/"], "checks": ["u"]},
+        ]
+
+        # 1. Explicit unknown host representations recover cleanly via bind
+        cases = [
+            ("empty_host_id", lambda st: st["tasks"]["a"]["attempts"][-1].update(host_id=""), "h-new"),
+            ("null_host_id", lambda st: st["tasks"]["a"]["attempts"][-1].update(host_id=None), "h-new"),
+            ("attempt_unknown_bound", lambda st: st["tasks"]["a"]["attempts"][-1].update(host_id="h-orig", host_state="unknown"), "h-orig"),
+            ("task_unknown_bound", lambda st: (st["tasks"]["a"]["attempts"][-1].update(host_id="h-orig"), st["tasks"]["a"].update(host_state="unknown")), "h-orig"),
+        ]
+        for idx, (label, mutate, bind_host) in enumerate(cases):
+            with self.subTest(case=label):
+                rname = f"r-unk-{idx}"
+                self.init_v3(plan, run=rname)
+                self.v3("start", "a", "--event-id", "e1", "--expected-seq", "1", run=rname)
+                conn = sqlite3.connect(self.ledger_db())
+                st = json.loads(conn.execute("SELECT data FROM runs WHERE id=?", (rname,)).fetchone()[0])
+                mutate(st)
+                conn.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(st), rname))
+                conn.commit()
+                conn.close()
+
+                # Before bind: next reports reconcile_unknown and direct start b is blocked
+                self.assertEqual(self.v3("next", run=rname)["actions"][0]["kind"], "reconcile_unknown")
+                self.v3("start", "b", "--event-id", "e2-blk", "--expected-seq", "2", run=rname, ok=False)
+
+                # If already bound with h-orig, replacing with a DIFFERENT host must fail
+                if bind_host == "h-orig":
+                    self.v3("bind", "a", "--attempt", "1", "--host-id", "h-wrong", "--event-id", "e2-bad", "--expected-seq", "2", run=rname, ok=False)
+
+                # Confirmed bind clears unknown state and allows independent b
+                self.v3("bind", "a", "--attempt", "1", "--host-id", bind_host, "--event-id", "e2-ok", "--expected-seq", "2", run=rname)
+                nxt = self.v3("next", run=rname)
+                self.assertEqual(nxt["actions"], [{"kind": "propose_start", "task": "b", "reason": "dependencies_verified"}])
+                self.v3("start", "b", "--event-id", "e3", "--expected-seq", "3", run=rname)
+
+        # 2. Boundary JSON depth (991) fails cleanly without Traceback on verify and add
+        self.init_v3(run="r-depth")
+        self.v3("start", "api", "--event-id", "e1", "--expected-seq", "1", run="r-depth")
+        self.v3("bind", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2", run="r-depth")
+        self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A, "--event-id", "e3", "--expected-seq", "3", run="r-depth")
+        depth_991 = "[" * 991 + "]" * 991
+        self.v3(
+            "verify", "api", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", depth_991, "--event-id", "e4-d", "--expected-seq", "4",
+            run="r-depth", ok=False,
+        )
+        self.v3(
+            "add", "--plan", depth_991, "--event-id", "e4-add", "--expected-seq", "4",
+            run="r-depth", ok=False,
+        )
+
+        # 3. Ambiguous abbreviated flags & repeated singleton options rejected
+        self.v3(
+            "start", "--task-id=api", "--task=ui", "--event-id", "e5", "--expected-seq", "4",
+            run="r-depth", ok=False,
+        )
+        bad_ev = json.dumps(make_evidence("api", 1, ART_A, [{"id": "unit", "result": "fail", "ref": "r"}]))
+        good_ev = json.dumps(make_evidence("api", 1, ART_A, [{"id": "unit", "result": "pass", "ref": "r"}]))
+        self.v3(
+            "verify", "api", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", bad_ev, "--evidence", good_ev,
+            "--event-id", "e4-dup", "--expected-seq", "4",
+            run="r-depth", ok=False,
+        )
+
+        # 4. F2-NEW-2: invalidate retracts only transitioned (changed) samples, keeping unchanged failed-exhausted sample
+        chain = [
+            {"id": "a", "role": "backend", "model": "demo-m1", "depends_on": [], "writes": ["src/a/"], "checks": ["u"]},
+            {"id": "b", "role": "backend", "model": "demo-m2", "depends_on": ["a"], "writes": ["src/b/"], "checks": ["u"]},
+        ]
+        self.init_v3(chain, run="r-changed", config_path=self.settings)
+        seq = 1
+        self.v3("start", "a", "--reserve", "0.1", "--event-id", "s1", "--expected-seq", str(seq), run="r-changed"); seq += 1
+        self.v3("bind", "a", "--attempt", "1", "--host-id", "h1", "--event-id", "b1", "--expected-seq", str(seq), run="r-changed"); seq += 1
+        self.v3("complete", "a", "--attempt", "1", "--artifact", ART_A, "--actual", "0.05", "--event-id", "c1", "--expected-seq", str(seq), run="r-changed"); seq += 1
+        ev_a = make_evidence("a", 1, ART_A, [{"id": "u", "result": "pass", "ref": "r1"}])
+        self.v3("verify", "a", "--attempt", "1", "--artifact", ART_A, "--evidence", json.dumps(ev_a), "--event-id", "v1", "--expected-seq", str(seq), run="r-changed"); seq += 1
+        # Exhaust retries on b
+        for att in (1, 2):
+            self.v3("start", "b", "--reserve", "0.1", "--event-id", f"sb{att}", "--expected-seq", str(seq), run="r-changed"); seq += 1
+            self.v3("bind", "b", "--attempt", str(att), "--host-id", f"hb{att}", "--event-id", f"bb{att}", "--expected-seq", str(seq), run="r-changed"); seq += 1
+            self.v3("fail", "b", "--attempt", str(att), "--actual", "0.05", "--event-id", f"fb{att}", "--expected-seq", str(seq), run="r-changed"); seq += 1
+        self.assertEqual(self.cli("history", "collect", "r-changed", "--config", self.settings)["added"], 2)
+        inv = self.v3("invalidate", "a", "--event-id", "inv1", "--expected-seq", str(seq), run="r-changed")
+        self.assertEqual(inv["invalidated"], ["a", "b"])
+        self.assertEqual(inv["changed"], ["a"])
+        # Only a's sample retracted; b's unchanged exhausted-failure sample remains
+        self.assertEqual([r["model"] for r in self.cli("history", "report")], ["demom2"])
+
     def test_v3_add_validates_order_and_history_excludes_stale(self):
         plan = [
             {"id": "api", "role": "backend", "model": "demo-m1", "difficulty": 4, "effort": "high",

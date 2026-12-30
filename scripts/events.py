@@ -59,7 +59,7 @@ def canonical_digest(payload: Any) -> str:
             allow_nan=False,
             ensure_ascii=True,
         ).encode("utf-8")
-    except TypeError as exc:
+    except (TypeError, RecursionError) as exc:
         raise ValueError(f"Payload is not canonically JSON-serializable: {exc}") from exc
     return hashlib.sha256(encoded).hexdigest()
 

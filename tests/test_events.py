@@ -172,6 +172,16 @@ class EventsTest(Case):
             with self.assertRaises(ValueError):
                 events.canonical_digest(bad)
 
+        # Deeply nested structures triggering json.dumps RecursionError raise ValueError
+        deep = []
+        cur = deep
+        for _ in range(1100):
+            nxt = []
+            cur.append(nxt)
+            cur = nxt
+        with self.assertRaises(ValueError):
+            events.canonical_digest({"nested": deep})
+
         # Duplicate check respects canonical key order
         events.ensure_events(self.db)
         events.record_event(self.db, "run-1", "evt-ord", a, seq=2)

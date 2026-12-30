@@ -132,7 +132,8 @@ Validation rules (`validate_evidence`):
   - `id` MUST match `task["checks"]` exactly (no duplicates, no missing checks, no unknown checks).
   - `result` MUST equal `"pass"`. Any `"fail"`, `"inconclusive"`, or other value is rejected.
   - `ref` MUST be a non-empty single-line printable string (1..256 chars, stripped non-empty, no `\r`/`\n`/`\0`). Prefer opaque run/check identifiers (e.g. `test-run-17`) rather than local filesystem paths or token-like strings.
-- V3 JSON parsing for `--plan` and `--evidence` MUST reject duplicate object keys at every nesting level, reject non-regular files (e.g. FIFOs/devices/directories) and files larger than 2 MiB, and surface excessive nesting as `ValueError`.
+- V3 JSON parsing for `--plan` and `--evidence` MUST reject duplicate object keys at every nesting level, reject non-regular files (e.g. FIFOs/devices/directories) and inputs larger than 2 MiB (including bounded stdin for `init`, `add`, and `verify`), and surface excessive nesting as `ValueError` (including canonical digest encoding).
+- Stored V3 verification records are validated consistently across `scheduler.py`, `run_state.py`, and `history.py` via a single shared `contracts.is_valid_stored_verification(task_id, task)` helper that re-validates the full evidence schema and recomputes the canonical `evidence_digest`.
 - Only identifiers, check refs, verifier, artifact, and `evidence_digest` (SHA-256 of canonical normalized evidence JSON) are persisted. Commands or raw evidence logs are NEVER executed or stored.
 
 ---
@@ -145,23 +146,23 @@ Validation rules (`validate_evidence`):
 
 ### Write Commands
 
-All V3 commands enforce a strict per-command flag whitelist (irrelevant flags are rejected rather than silently accepted or hashed into event payloads). Leading-dash opaque task IDs (such as `--`) may be passed unambiguously via `--task-id=<ID>` instead of positional `TASK`.
+All V3 commands enforce a strict per-command flag whitelist, disable ambiguous option abbreviations (`allow_abbrev=False`), and reject duplicate singleton CLI options (such as repeated `--evidence` or `--task-id`). Leading-dash opaque task IDs (such as `--`) may be passed unambiguously via `--task-id=<ID>` instead of positional `TASK`.
 
 | Command | V3 Required Flags | Attempt Scoped? | Notes |
 | --- | --- | --- | --- |
 | `init RUN` | `--runtime-v3 --plan ... [--config ...]` | No | Initializes `schema_version=3, seq=1`, `subdelegation_authorized=false`, `subdelegation_reason`; fails if `RUN` exists |
 | `add RUN` | `--plan ... --event-id ID --expected-seq N` | No | Appends new V3 tasks only; never alters in-flight tasks |
-| `start RUN TASK` | `--event-id ID --expected-seq N [--reserve X] [--revision H]` | No | Starts attempt `len(attempts)+1` from `pending`, `failed`, or `stale` only when no active task has unknown host state, no `verified` task lacks valid V3 evidence, all deps are validly verified, retries & dispatches remain, slots free, no active write conflict, and strict budget is not overrun/exhausted |
-| `bind RUN TASK` | `--attempt A --host-id H --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only when `status in ("running","blocked")` and not already bound |
+| `start RUN TASK` | `--event-id ID --expected-seq N [--reserve X] [--revision H]` | No | Starts attempt `len(attempts)+1` from `pending`, `failed`, or `stale` only when no active task has unknown host state, no `verified` task lacks valid V3 evidence, all deps are validly verified, retries & dispatches remain, slots free, no active write conflict, and strict budget is not overrun/exhausted; clears any stale task-level `host_state` marker |
+| `bind RUN TASK` | `--attempt A --host-id H --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only when `status in ("running","blocked")`; allows binding when `host_id` is missing/empty/null, or re-confirming the exact same `host_id` when `host_state == "unknown"`, clearing explicit `host_state` markers while forbidding replacement of an existing valid binding |
 | `block RUN TASK` | `--attempt A --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only from `running`; keeps slot |
 | `unblock RUN TASK` | `--attempt A --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only from `blocked` |
-| `complete RUN TASK` | `--attempt A --artifact SHA256 --event-id ID --expected-seq N [--actual X]` | Yes (`A == len(attempts)`) | Records `artifact`; if `attempt.stale_input` is true, transitions to `stale` (never `completed`), else `completed` |
-| `fail RUN TASK` | `--attempt A --event-id ID --expected-seq N [--actual X]` | Yes (`A == len(attempts)`) | Transitions `running`/`blocked` → `failed` |
-| `cancel RUN TASK` | `--event-id ID --expected-seq N [--attempt A] [--actual X]` | When active (`running`/`blocked`) | Active requires `A == len(attempts)`; non-active (`pending`/`failed`/`stale`) forbids active-attempt mismatch |
+| `complete RUN TASK` | `--attempt A --artifact SHA256 --event-id ID --expected-seq N [--actual X]` | Yes (`A == len(attempts)`) | Records `artifact`; clears `host_state`; if `attempt.stale_input` is true, transitions to `stale` (never `completed`), else `completed` |
+| `fail RUN TASK` | `--attempt A --event-id ID --expected-seq N [--actual X]` | Yes (`A == len(attempts)`) | Transitions `running`/`blocked` → `failed`; clears `host_state` |
+| `cancel RUN TASK` | `--event-id ID --expected-seq N [--attempt A] [--actual X]` | When active (`running`/`blocked`) | Active requires `A == len(attempts)` and clears `host_state`; non-active (`pending`/`failed`/`stale`) forbids active-attempt mismatch |
 | `verify RUN TASK` | `--attempt A --artifact SHA256 --evidence SPEC --event-id ID --expected-seq N [--findings ...]` | Yes (`A == len(attempts)`) | Only from `completed` (forbids `stale`); validates evidence and persists normalized verification summary on attempt |
 | `reject RUN TASK` | `--attempt A --event-id ID --expected-seq N [--findings ...]` | Yes (`A == len(attempts)`) | Only from `completed`; transitions to `failed` |
 | `settle RUN TASK` | `--attempt A --actual X --event-id ID --expected-seq N` | Any past attempt `1 <= A <= len(attempts)` | Settles previously unknown (`actual is None`) charge even on superseded attempts |
-| `invalidate RUN TASK` | `--event-id ID --expected-seq N` | No | Marks `completed`/`verified` tasks in `affected(tasks, TASK)` as `stale`, marks `running`/`blocked` tasks with `attempts[-1]["stale_input"] = True` (preserving `host_id` and reserve), retracts any previously collected `samples` for affected tasks in the same transaction, and returns both `invalidated` (affected chain) and `changed` (actually transitioned IDs) |
+| `invalidate RUN TASK` | `--event-id ID --expected-seq N` | No | Marks `completed`/`verified` tasks in `affected(tasks, TASK)` as `stale`, marks `running`/`blocked` tasks with `attempts[-1]["stale_input"] = True` (preserving `host_id` and reserve), retracts any previously collected `samples` for transitioned (`changed`) tasks in the same transaction, and returns both `invalidated` (affected chain) and `changed` (actually transitioned IDs) |
 
 ### Event Deduplication & Atomic Transaction Protocol
 
@@ -290,5 +291,6 @@ All functions operate strictly within the caller's SQLite connection and transac
   - When retry or dispatch budget is exhausted, report the limit failure; never reset retry counters or invent synthetic task IDs to bypass limits.
 - History collection (`scripts/history.py`):
   - Never counts `stale` or invalidated tasks as verified successes.
-  - `invalidate` retracts previously collected `samples` for all affected tasks within the same SQLite transaction (preserving independent tasks' samples).
-  - For V3 runs, `history.py collect` verifies that a `verified` task's latest attempt has a structurally intact, digest-verified `verification` record matching the task ID, attempt number, artifact, and all declared checks (and is not marked `stale_input` or `invalidated_at_seq`), retracting stale/invalid samples if present.
+  - `invalidate` retracts previously collected `samples` for all transitioned (`changed`) affected tasks within the same SQLite transaction (preserving independent tasks' samples and unchanged exhausted-failure samples).
+  - For V3 runs, `history.py collect` validates verified tasks via `contracts.is_valid_stored_verification(task_id, task)`, retracting any stale or invalid sample if present.
+- Pre-release development compatibility note: V3 ledgers created with earlier unreleased draft revisions before Phase 1 canonical payload finalization are not guaranteed replay-compatible with the finalized V3 payload schema; always test Phase 1 V3 runs in a fresh isolated `HOME` or `CONDUCTOR_STATE_DIR`. V2 ledgers remain 100% compatible.

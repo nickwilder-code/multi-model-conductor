@@ -275,19 +275,53 @@ class Scheduler(Case):
         self.assertEqual(snap, original)
 
     def test_v3_verified_without_evidence_triggers_reconcile_unknown(self):
-        snap = snapshot(
-            dict(
-                api=task("verified", attempts=[dict(host_id="h1", reserve=0, actual=0)]),
-                ui=task(depends_on=["api"]),
-            )
+        import contracts
+
+        art = "a" * 64
+        valid_task = dict(
+            task("verified", attempts=[dict(host_id="h1", reserve=0, actual=0, artifact=art)]),
+            checks=["unit"],
         )
-        snap["schema_version"] = 3
-        result = propose(snap)
-        self.assertEqual(
-            result["actions"],
-            [{"kind": "reconcile_unknown", "task": "api", "reason": "verified_without_valid_evidence"}],
+        valid_ver = contracts.validate_evidence(
+            valid_task,
+            1,
+            art,
+            {
+                "task": "api",
+                "attempt": 1,
+                "artifact": art,
+                "checks": [{"id": "unit", "result": "pass", "ref": "r1"}],
+                "verifier": "rev-1",
+            },
+            task_id="api",
         )
-        self.assertEqual(result["ready"], [])
+        valid_task["attempts"][-1]["verification"] = valid_ver
+
+        # Valid V3 verification reaches done
+        snap_ok = snapshot(dict(api=deepcopy(valid_task)))
+        snap_ok["schema_version"] = 3
+        self.assertEqual(self.actions(propose(snap_ok)), [("done", None)])
+
+        # Corrupted stored verification variants must NEVER return done or unlock ui
+        mutations = [
+            ("missing_verification", lambda t: t["attempts"][-1].pop("verification")),
+            ("bad_digest", lambda t: t["attempts"][-1]["verification"].update(evidence_digest="0" * 64)),
+            ("extra_field", lambda t: t["attempts"][-1]["verification"].update(extra="x")),
+            ("unhashable_check_id", lambda t: t["attempts"][-1]["verification"]["checks"][0].update(id=[])),
+            ("non_hex_artifact", lambda t: (t["attempts"][-1].update(artifact="z" * 64), t["attempts"][-1]["verification"].update(artifact="z" * 64))),
+        ]
+        for name, mutate in mutations:
+            with self.subTest(mutation=name):
+                bad_api = deepcopy(valid_task)
+                mutate(bad_api)
+                snap = snapshot(dict(api=bad_api, ui=task(depends_on=["api"])))
+                snap["schema_version"] = 3
+                result = propose(snap)
+                self.assertEqual(
+                    result["actions"],
+                    [{"kind": "reconcile_unknown", "task": "api", "reason": "verified_without_valid_evidence"}],
+                )
+                self.assertEqual(result["ready"], [])
 
     def test_wait_surfaces_strict_budget_exhaustion_details(self):
         snap = snapshot(

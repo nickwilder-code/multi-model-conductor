@@ -170,62 +170,7 @@ def _host_unknown(task):
 
 
 def _is_validly_verified_v3(task_id, task):
-    if task.get("status") != "verified":
-        return False
-    attempts = task.get("attempts", ())
-    if not attempts:
-        return False
-    latest = attempts[-1]
-    if not isinstance(latest, dict):
-        return False
-    if latest.get("stale_input") or latest.get("invalidated_at_seq") is not None:
-        return False
-    ver = latest.get("verification")
-    if not isinstance(ver, dict):
-        return False
-    recorded_artifact = latest.get("artifact")
-    if not isinstance(recorded_artifact, str) or not SHA256_RE.fullmatch(recorded_artifact):
-        return False
-    checks = ver.get("checks")
-    task_checks = task.get("checks")
-    if (
-        not isinstance(checks, list)
-        or not checks
-        or not isinstance(task_checks, list)
-        or len(checks) != len(task_checks)
-    ):
-        return False
-    if {c.get("id") for c in checks if isinstance(c, dict)} != set(task_checks):
-        return False
-    if any(
-        not isinstance(c, dict)
-        or set(c.keys()) != {"id", "result", "ref"}
-        or c.get("result") != "pass"
-        for c in checks
-    ):
-        return False
-    normalized = {
-        "task": ver.get("task"),
-        "attempt": ver.get("attempt"),
-        "artifact": ver.get("artifact"),
-        "checks": sorted(checks, key=lambda c: c["id"]),
-        "verifier": ver.get("verifier"),
-    }
-    expected_digest = hashlib.sha256(
-        json.dumps(
-            normalized,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
-    return (
-        ver.get("task") == task_id
-        and ver.get("attempt") == len(attempts)
-        and ver.get("artifact") == recorded_artifact
-        and ver.get("evidence_digest") == expected_digest
-    )
+    return contracts.is_valid_stored_verification(task_id, task)
 
 
 @contextmanager
@@ -594,14 +539,27 @@ def change_v3(state, args, parsed_evidence=None):
         attempts.append(
             dict(reserve=reserve, started=time.time(), revision=args.revision)
         )
+        task.pop("host_state", None)
         task["status"] = "running"
         return {}
 
     if cmd == "bind":
         _require_current_attempt(args, attempts)
-        if status not in ACTIVE or "host_id" in attempts[-1]:
+        if status not in ACTIVE:
             raise ValueError("Invalid bind from " + status)
-        attempts[-1]["host_id"] = identifier(args.host_id)
+        attempt = attempts[-1]
+        existing_host = attempt.get("host_id")
+        is_explicit_unknown = (
+            attempt.get("host_state") == "unknown"
+            or task.get("host_state") == "unknown"
+        )
+        new_host = identifier(args.host_id)
+        if existing_host:
+            if not is_explicit_unknown or new_host != existing_host:
+                raise ValueError("Invalid bind from " + status)
+        attempt["host_id"] = new_host
+        attempt.pop("host_state", None)
+        task.pop("host_state", None)
         return {}
 
     if cmd == "block":
@@ -631,6 +589,8 @@ def change_v3(state, args, parsed_evidence=None):
             outcome="complete",
             artifact=artifact,
         )
+        attempt.pop("host_state", None)
+        task.pop("host_state", None)
         if (
             actual is not None
             and attempt["reserve"] is not None
@@ -651,6 +611,8 @@ def change_v3(state, args, parsed_evidence=None):
             seconds=round(max(0, time.time() - attempt["started"]), 3),
             outcome="fail",
         )
+        attempt.pop("host_state", None)
+        task.pop("host_state", None)
         if (
             actual is not None
             and attempt["reserve"] is not None
@@ -670,6 +632,8 @@ def change_v3(state, args, parsed_evidence=None):
                 seconds=round(max(0, time.time() - attempt["started"]), 3),
                 outcome="cancel",
             )
+            attempt.pop("host_state", None)
+            task.pop("host_state", None)
             if (
                 actual is not None
                 and attempt["reserve"] is not None
@@ -793,7 +757,7 @@ def _format_output(result, output_arg, is_v3):
 
 
 def build_parser():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument(
         "command",
         choices=(
@@ -877,7 +841,7 @@ def execute_command(args):
     if args.command == "add":
         if raw_plan is None:
             raise ValueError("Missing --plan")
-        plan_text = sys.stdin.read() if raw_plan == "-" else raw_plan
+        plan_text = sys.stdin.read(MAX_JSON_BYTES + 1) if raw_plan == "-" else raw_plan
     else:
         plan_text = None
 
@@ -969,37 +933,74 @@ def execute_command(args):
             state["seq"] += 1
             db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(state), run))
             if args.command == "invalidate":
-                _retract_invalidated_samples(db, run, extra["invalidated"])
+                _retract_invalidated_samples(db, run, extra["changed"])
             events.record_event(db, run, args.event_id, payload, state["seq"])
         result = _format_output(summary(state), args.output, True)
         result.update(extra)
         return result
 
 
+SINGLETON_VALUE_OPTS = frozenset(
+    {
+        "--task-id",
+        "--plan",
+        "--config",
+        "--reserve",
+        "--actual",
+        "--host-id",
+        "--attempt",
+        "--findings",
+        "--confirmed",
+        "--major",
+        "--expected-seq",
+        "--revision",
+        "--event-id",
+        "--artifact",
+        "--evidence",
+        "--output",
+    }
+)
+
+
 def parse_cli_args(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     filtered = []
     explicit_task_id = None
+    seen_opts = set()
     i = 0
     while i < len(raw):
         tok = raw[i]
         if tok == "--":
             filtered.extend(raw[i:])
             break
-        if tok.startswith("--task-id="):
-            if explicit_task_id is not None:
-                raise ValueError("Duplicate --task-id")
-            explicit_task_id = tok.split("=", 1)[1]
-            i += 1
+        opt_name = tok.split("=", 1)[0] if tok.startswith("--") else None
+        if opt_name in SINGLETON_VALUE_OPTS:
+            if opt_name in seen_opts:
+                raise ValueError(f"Duplicate option: {opt_name}")
+            seen_opts.add(opt_name)
+            if opt_name == "--task-id":
+                if "=" in tok:
+                    explicit_task_id = tok.split("=", 1)[1]
+                    i += 1
+                else:
+                    if i + 1 >= len(raw):
+                        raise ValueError("--task-id requires a value")
+                    explicit_task_id = raw[i + 1]
+                    i += 2
+                continue
+            if "=" in tok:
+                filtered.append(tok)
+                i += 1
+            else:
+                if i + 1 >= len(raw):
+                    raise ValueError(f"{opt_name} requires a value")
+                filtered.extend([tok, raw[i + 1]])
+                i += 2
             continue
-        if tok == "--task-id":
-            if i + 1 >= len(raw):
-                raise ValueError("--task-id requires a value")
-            if explicit_task_id is not None:
-                raise ValueError("Duplicate --task-id")
-            explicit_task_id = raw[i + 1]
-            i += 2
-            continue
+        if tok == "--runtime-v3":
+            if tok in seen_opts:
+                raise ValueError("Duplicate option: --runtime-v3")
+            seen_opts.add(tok)
         filtered.append(tok)
         i += 1
     parser = build_parser()

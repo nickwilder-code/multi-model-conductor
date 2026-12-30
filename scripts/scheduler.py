@@ -1,47 +1,13 @@
 """Propose the next actions from an untrimmed Runtime V3 ledger summary."""
 
+import contracts
+
 ACTIVE = ("running", "blocked")
 STARTABLE = ("pending", "failed")
 
 
 def _has_valid_v3_verification(task_id, task):
-    attempts = task.get("attempts", ())
-    if not attempts:
-        return False
-    latest = attempts[-1]
-    if not isinstance(latest, dict):
-        return False
-    if latest.get("stale_input") or latest.get("invalidated_at_seq") is not None:
-        return False
-    ver = latest.get("verification")
-    if not isinstance(ver, dict):
-        return False
-    recorded_artifact = latest.get("artifact")
-    if not isinstance(recorded_artifact, str) or len(recorded_artifact) != 64:
-        return False
-    checks = ver.get("checks")
-    if not isinstance(checks, list) or not checks:
-        return False
-    task_checks = task.get("checks")
-    if isinstance(task_checks, list) and task_checks:
-        if len(checks) != len(task_checks):
-            return False
-        if {c.get("id") for c in checks if isinstance(c, dict)} != set(task_checks):
-            return False
-    if any(
-        not isinstance(c, dict)
-        or set(c.keys()) != {"id", "result", "ref"}
-        or c.get("result") != "pass"
-        for c in checks
-    ):
-        return False
-    return (
-        ver.get("task") == task_id
-        and ver.get("attempt") == len(attempts)
-        and ver.get("artifact") == recorded_artifact
-        and isinstance(ver.get("evidence_digest"), str)
-        and len(ver.get("evidence_digest")) == 64
-    )
+    return contracts.is_valid_stored_verification(task_id, task)
 
 
 def _is_verified(task_id, task, require_v3_evidence):

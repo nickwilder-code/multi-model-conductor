@@ -8,66 +8,12 @@ import sqlite3
 from collections import defaultdict
 from statistics import mean
 from common import config, canon_id
+import contracts
 from run_state import database, load, SCALE
 
 
 def influence(n):
     return 0 if n < 5 else 0.10 if n < 20 else 0.25 if n < 50 else 0.40
-
-
-def _valid_v3_verification(task_id, task, attempts):
-    latest = attempts[-1]
-    if not isinstance(latest, dict):
-        return False
-    if latest.get("stale_input") or latest.get("invalidated_at_seq") is not None:
-        return False
-    ver = latest.get("verification")
-    if not isinstance(ver, dict):
-        return False
-    recorded_artifact = latest.get("artifact")
-    if not isinstance(recorded_artifact, str) or len(recorded_artifact) != 64:
-        return False
-    checks = ver.get("checks")
-    task_checks = task.get("checks")
-    if (
-        not isinstance(checks, list)
-        or not checks
-        or not isinstance(task_checks, list)
-        or not task_checks
-        or len(checks) != len(task_checks)
-    ):
-        return False
-    if {c.get("id") for c in checks if isinstance(c, dict)} != set(task_checks):
-        return False
-    if any(
-        not isinstance(c, dict)
-        or set(c.keys()) != {"id", "result", "ref"}
-        or c.get("result") != "pass"
-        for c in checks
-    ):
-        return False
-    normalized = {
-        "task": ver.get("task"),
-        "attempt": ver.get("attempt"),
-        "artifact": ver.get("artifact"),
-        "checks": sorted(checks, key=lambda c: c["id"]),
-        "verifier": ver.get("verifier"),
-    }
-    expected_digest = hashlib.sha256(
-        json.dumps(
-            normalized,
-            sort_keys=True,
-            separators=(",", ":"),
-            ensure_ascii=True,
-            allow_nan=False,
-        ).encode("utf-8")
-    ).hexdigest()
-    return (
-        ver.get("task") == task_id
-        and ver.get("attempt") == len(attempts)
-        and ver.get("artifact") == recorded_artifact
-        and ver.get("evidence_digest") == expected_digest
-    )
 
 
 def collect(db, run):
@@ -82,11 +28,7 @@ def collect(db, run):
             and len(attempts) > state["limits"]["max_retries_per_task"]
         )
         if is_v3:
-            valid_verified = (
-                t["status"] == "verified"
-                and bool(attempts)
-                and _valid_v3_verification(task_id, t, attempts)
-            )
+            valid_verified = contracts.is_valid_stored_verification(task_id, t)
             if t["status"] == "stale" or (t["status"] == "verified" and not valid_verified):
                 db.execute("DELETE FROM samples WHERE id=?", (key,))
                 continue

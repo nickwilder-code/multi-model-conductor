@@ -566,6 +566,40 @@ def validate_evidence(task, attempt_no, artifact, evidence, *, task_id=None):
     }
 
 
+def is_valid_stored_verification(task_id, task):
+    """Return True iff *task* is validly verified with an intact, digest-verified
+    Runtime V3 verification record on its latest attempt."""
+    try:
+        if not isinstance(task, dict) or task.get("status") != "verified":
+            return False
+        attempts = task.get("attempts")
+        if not isinstance(attempts, list) or not attempts:
+            return False
+        latest = attempts[-1]
+        if not isinstance(latest, dict):
+            return False
+        if latest.get("stale_input") or latest.get("invalidated_at_seq") is not None:
+            return False
+        ver = latest.get("verification")
+        if not isinstance(ver, dict):
+            return False
+        if set(ver.keys()) != (EVIDENCE_KEYS | {"evidence_digest"}):
+            return False
+        stored_digest = _require_sha256(ver.get("evidence_digest"), "evidence_digest")
+        recorded_artifact = _require_sha256(latest.get("artifact"), "recorded artifact")
+        evidence_body = {key: ver[key] for key in EVIDENCE_KEYS}
+        normalized = validate_evidence(
+            task,
+            len(attempts),
+            recorded_artifact,
+            evidence_body,
+            task_id=task_id,
+        )
+        return normalized["evidence_digest"] == stored_digest
+    except (ValueError, TypeError, KeyError):
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Invalidation scope
 # ---------------------------------------------------------------------------
