@@ -13,6 +13,7 @@ import sqlite3
 from typing import Any
 
 _ID_RE = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
+_MAX_CANONICAL_DEPTH = 256
 
 _EVENTS_DDL = """
 CREATE TABLE IF NOT EXISTS run_events (
@@ -49,8 +50,24 @@ def ensure_events(db: sqlite3.Connection) -> None:
     db.execute(_EVENTS_DDL)
 
 
+def _check_depth(payload: Any, max_depth: int = _MAX_CANONICAL_DEPTH) -> None:
+    """Iteratively reject excessively nested or cyclic containers."""
+    stack = [(payload, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            raise ValueError("Payload nesting too deep")
+        if isinstance(current, dict):
+            for value in current.values():
+                stack.append((value, depth + 1))
+        elif isinstance(current, (list, tuple)):
+            for item in current:
+                stack.append((item, depth + 1))
+
+
 def canonical_digest(payload: Any) -> str:
     """Return the SHA-256 hex digest of the canonical ASCII JSON encoding."""
+    _check_depth(payload)
     try:
         encoded = json.dumps(
             payload,

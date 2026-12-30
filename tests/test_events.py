@@ -2,6 +2,7 @@ import hashlib
 import json
 import sqlite3
 import unittest
+from unittest import mock
 
 from test_p0 import Case
 import events  # noqa: E402
@@ -172,7 +173,7 @@ class EventsTest(Case):
             with self.assertRaises(ValueError):
                 events.canonical_digest(bad)
 
-        # Deeply nested structures triggering json.dumps RecursionError raise ValueError
+        # Deeply nested structures and encoder RecursionError raise ValueError across Python versions
         deep = []
         cur = deep
         for _ in range(1100):
@@ -181,6 +182,12 @@ class EventsTest(Case):
             cur = nxt
         with self.assertRaises(ValueError):
             events.canonical_digest({"nested": deep})
+
+        with mock.patch.object(
+            events.json, "dumps", side_effect=RecursionError("depth exceeded")
+        ):
+            with self.assertRaises(ValueError):
+                events.canonical_digest({"nested": "ok"})
 
         # Duplicate check respects canonical key order
         events.ensure_events(self.db)
