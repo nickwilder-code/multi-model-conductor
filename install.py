@@ -15,9 +15,9 @@ VERSION = "2.1.0-rc.2"
 ROOT = Path(__file__).resolve().parent
 FILES = """SKILL.md INSTALL.md LICENSE SECURITY.md install.py
 agents/openai.yaml config/default.json presets/neon-astra.json
-references/audit.md references/lifecycle.md references/routing.md references/t3code-adapter.md
-scripts/arena_scores.py scripts/common.py scripts/history.py scripts/jev_decide.py
-scripts/modeldial_scores.py scripts/recommend.py scripts/run_state.py scripts/worktree_audit.py
+references/audit.md references/lifecycle.md references/routing.md references/t3code-adapter.md references/runtime-v3.md
+scripts/arena_scores.py scripts/common.py scripts/contracts.py scripts/events.py scripts/history.py scripts/jev_decide.py
+scripts/modeldial_scores.py scripts/recommend.py scripts/run_state.py scripts/scheduler.py scripts/worktree_audit.py
 scripts/strategy.py scripts/handoff.py references/coordination.md
 templates/explorer.md templates/implementation-spec.md templates/dashboard.md templates/reviewer.md templates/summary.md templates/worker.md""".split()
 

@@ -35,3 +35,13 @@ python3 scripts/run_state.py resume demo-01 --output compact
 模型版本、角色、难度和档位完全匹配才参与动态排序。0–4 条不影响推荐，5–19 条占 10%，20–49 条占 25%，50 条起占 40%。本地得分为通过率 × 70 + 一次通过率 × 30。仅调整过门槛候选的综合分。指定模型与预设不受影响，经济和快速模式保留第一排序指标。样本由主控验收产生，不能替代真实基准。
 
 审查任务在 verify 或 reject 时可以附 --findings 4 --confirmed 3 --major 1，依次是已裁决发现总数、证实数量和其中重大问题数。report 汇总确认比例，未裁决项不要填入。该指标不等于漏报率。critical 始终要求两名不同审查者和专项验证，不能通过 single 或人数上限降低最低要求。
+
+## 可选严格模式（Runtime V3，默认关闭）
+
+新建运行附带 `--runtime-v3` 时开启 V3 严格账本（写入 `schema_version=3`、`seq=1`），完整协议见 [runtime-v3.md](runtime-v3.md)。未带该标志及所有既有 V2 运行均沿用 V2 路径，禁止静默升级在途任务。
+
+- **计划扩展**：每项任务必填 `id`、`role`、`depends_on`、`writes`（仓库相对 POSIX 路径，目录以 `/` 结尾，只读任务为 `[]`）与 `checks`（非空唯一验收标识）；保留 `difficulty`、`round`、`model`、`effort`。`start` 在事务内禁止并发写路径冲突，串行依赖允许复用同一路径。
+- **幂等与顺序保护**：除 `init` 外所有写命令必带 `--event-id` 和 `--expected-seq`，作用于现有尝试的写命令另带 `--attempt`（1-based）；`settle` 允许对早期尝试补录未知费用。账本在单个 `BEGIN IMMEDIATE` 事务内先查重（`run_events`）再核对 `seq` 与 `attempt`，同 ID 同负载返回 `duplicate: true` 且不重复扣费或派发，同 ID 异负载或过期 `seq` 一律回滚拒绝。
+- **证据门控验收**：`complete` 必带 `--artifact`（交付清单或只读报告的 64 位小写 SHA-256，与 `start --revision` 输入切片摘要区分）；`verify` 必带验收前在成果 checkout 重算的 `--artifact` 和 `--evidence`（支持 JSON、文件路径或 `-`），校验任务 ID、尝试号、已登记与重算摘要一致及全部 `checks` 均为 `pass` 且含非空 `ref`。只保存摘要与引用，不执行证据内命令。
+- **只读决策与失效传播**：`next RUN` 只读调用 `scheduler.propose` 按风险优先输出 `reconcile_unknown`、`reverify`、`verify`、`resolve_block`、`propose_start`、`wait`、`report_failure`、`done`；`invalidate RUN TASK` 将受影响链中 `completed`/`verified` 标为 `stale`（禁止直接 `verify`）、将在途 `running`/`blocked` 标 `stale_input=true` 并保留 `host_id` 与预留待终态转 `stale`。`stale` 受限重跑仍受依赖与原重试次数约束，`history.py collect` 不会把失效成果计为成功。
+- **嵌套派发与回退**：首期 V3 默认禁用未接入账本的嵌套派发（不修改 `config/default.json`）。新运行去掉 `--runtime-v3` 即回退 V2；已开启 V3 的运行须继续用 V3 CLI 核对与收尾，勿用旧版 CLI 改写 V3 账本。

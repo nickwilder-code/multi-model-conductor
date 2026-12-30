@@ -17,14 +17,27 @@ def influence(n):
 
 def collect(db, run):
     state = load(db, run)
+    is_v3 = state.get("schema_version") == 3
     count = 0
     for task_id, t in state["tasks"].items():
         attempts = t["attempts"]
+        if not attempts:
+            continue
         exhausted = (
             t["status"] == "failed"
             and len(attempts) > state["limits"]["max_retries_per_task"]
         )
         if t["model"] == "unknown" or (t["status"] != "verified" and not exhausted):
+            continue
+        if is_v3 and t["status"] == "verified":
+            latest = attempts[-1]
+            if (
+                not latest.get("verification")
+                or latest.get("stale_input")
+                or latest.get("invalidated_at_seq") is not None
+            ):
+                continue
+        if any("actual" not in a or "seconds" not in a for a in attempts):
             continue
         key = hashlib.sha256(json.dumps([run, task_id]).encode()).hexdigest()
         costs = [a["actual"] for a in attempts]

@@ -147,3 +147,53 @@ class Installation(unittest.TestCase):
         self.assertEqual(
             self.invoke("verify", "--agent", "codex", code=2)["status"], "conflict"
         )
+
+    def test_installed_runtime_v3_commands_and_docs(self):
+        self.invoke("install", "--agent", "codex")
+        self.invoke("verify", "--agent", "codex")
+        self.assertTrue((self.dest / "references/runtime-v3.md").is_file())
+        for name in ("scheduler.py", "contracts.py", "events.py"):
+            self.assertTrue((self.dest / "scripts" / name).is_file())
+        self.assertFalse((self.dest / "tests").exists())
+
+        def run_ledger(*args):
+            return json.loads(
+                subprocess.check_output(
+                    [sys.executable, "-B", self.dest / "scripts/run_state.py", *args],
+                    cwd=self.home,
+                    env=self.env,
+                    text=True,
+                )
+            )
+
+        plan = [
+            {"id": "api", "role": "backend", "depends_on": [], "writes": ["src/api/"], "checks": ["unit"]},
+            {"id": "ui", "role": "frontend", "depends_on": ["api"], "writes": ["src/ui/"], "checks": ["integration"]},
+        ]
+        init = run_ledger("init", "inst-v3", "--runtime-v3", "--plan", json.dumps(plan))
+        self.assertEqual(init["schema_version"], 3)
+        self.assertEqual(init["seq"], 1)
+        nxt = run_ledger("next", "inst-v3")
+        self.assertEqual(nxt["actions"][0]["kind"], "propose_start")
+        self.assertEqual(nxt["actions"][0]["task"], "api")
+
+        art = "a" * 64
+        run_ledger("start", "inst-v3", "api", "--event-id", "e1", "--expected-seq", "1")
+        run_ledger("bind", "inst-v3", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2")
+        run_ledger("complete", "inst-v3", "api", "--attempt", "1", "--artifact", art, "--event-id", "e3", "--expected-seq", "3")
+        ev = {
+            "task": "api",
+            "attempt": 1,
+            "artifact": art,
+            "checks": [{"id": "unit", "result": "pass", "ref": "run-1"}],
+            "verifier": "reviewer-1",
+        }
+        verified = run_ledger(
+            "verify", "inst-v3", "api", "--attempt", "1", "--artifact", art,
+            "--evidence", json.dumps(ev), "--event-id", "e4", "--expected-seq", "4",
+        )
+        self.assertEqual(verified["statuses"]["api"], "verified")
+        self.assertEqual(verified["ready"], ["ui"])
+        inv = run_ledger("invalidate", "inst-v3", "api", "--event-id", "e5", "--expected-seq", "5")
+        self.assertEqual(inv["statuses"]["api"], "stale")
+        self.assertEqual(inv["invalidated"], ["api", "ui"])

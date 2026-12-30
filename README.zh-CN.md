@@ -190,6 +190,7 @@ python3 scripts/handoff.py review --input "$PRIVATE/pack.json"
 - [选型说明](references/routing.md) 介绍双榜百分位、能力门槛、档位和离线行为。首次动态查榜默认联网，--offline 只读缓存。缺少证据时可能不推荐任何模型。
 - [任务示例](examples/README.md) 演示前后端拆分、恢复和审查。低风险由主控验收，常规任务单审，高风险双审，极高风险增加专项验证。缺员不能宣称完成对应审查。
 - [运行账本](references/lifecycle.md) 在派发前按上界预留，失败、取消和重试都要记账。宿主无法保证单次上限时，不要承诺金额封顶。恢复时先核实宿主，禁止重复派发。
+- **可选 Runtime V3 严格模式（默认关闭）**：新建运行加 `--runtime-v3` 启用 `schema_version=3`、`seq` 乐观锁与事件去重（`scripts/events.py`）、写路径冲突与证据门控验收（`scripts/contracts.py`）、只读动作建议 `next RUN`（`scripts/scheduler.py`）与失效传播 `invalidate RUN TASK`；首期默认禁用未接入账本的嵌套派发且不修改旧版 `config/default.json`。新运行去掉 `--runtime-v3` 即可回退 V2，详见 [runtime-v3.md](references/runtime-v3.md)。
 - 历史学习默认关闭。启用后只统计用户选择采集的运行，同版本、角色、难度和档位至少五条样本才会影响综合得分。可统计、导出或预览重置。恢复账本与历史样本分开管理。
 - [工作区审计](references/audit.md) 始终只读。Jev 默认关闭。详见 [隐私说明](SECURITY.md)。
 

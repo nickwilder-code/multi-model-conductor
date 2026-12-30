@@ -205,6 +205,15 @@ python3 scripts/run_state.py resume demo-01 --output compact
 
 The API and UI tasks are now ready. The remaining budget is USD 1.75. Reserve an enforceable upper bound **before** dispatch, bind the host ID and keep unknown charges reserved. Never rerun an unresolved attempt. A strict limit requires host support. The local ledger cannot cap an external bill or coordinate independent machines. Use --role review with --risk low, medium, high or critical and --author to select an independent panel. Inspect review.missing before claiming coverage.
 
+### Opt-in Runtime V3 strict mode (disabled by default)
+
+For runs that require idempotent event handling, optimistic sequence checks, write-scope conflict preflight, artifact/evidence-gated verification, and downstream invalidation, initialize a new run with `--runtime-v3` (see [references/runtime-v3.md](references/runtime-v3.md)):
+
+- `run_state.py init RUN --runtime-v3 --plan ...` sets `schema_version=3` and `seq=1`; V2 runs without the flag remain unchanged and are never silently upgraded.
+- `run_state.py next RUN` (read-only) calls `scripts/scheduler.py` to propose risk-prioritized actions (`reconcile_unknown`, `reverify`, `verify`, `resolve_block`, `propose_start`, `wait`, `report_failure`, `done`).
+- Write commands require `--event-id` and `--expected-seq` (backed by `scripts/events.py` and `run_events`), attempt-scoped commands require `--attempt`, `complete` requires `--artifact`, `verify` requires recomputed `--artifact` and structured `--evidence` (`scripts/contracts.py`), and `invalidate RUN TASK` marks affected downstream work `stale` (or `stale_input` while in flight).
+- Phase 1 disables unintegrated nested sub-delegation on V3 runs without changing `config/default.json`. To roll back to V2 on new runs, omit `--runtime-v3` (finish any already-started V3 run with the matching V3 CLI).
+
 History is opt-in. Use a trusted configuration containing {"history":{"enabled":true}} with both history.py collect RUN --config FILE and recommend.py --config FILE. Only matching model version, effort, role and difficulty groups with at least five samples influence dynamic scores. See [recovery and retention](references/lifecycle.md), [examples](examples/README.md) and [contributing](CONTRIBUTING.md).
 
 ## Data and license
