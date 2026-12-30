@@ -1,0 +1,15 @@
+{
+  "writes": [
+    "src/api/"
+  ],
+  "files": {
+    "src/api/handler.py": "def handle():\n    return {'ok': True}\n",
+    "src/api/new_untracked.py": "# untracked deliverable\nVALUE = 42\n"
+  },
+  "deleted": [
+    "src/api/removed.py"
+  ],
+  "expected_files_digest": "80e6d74630953df5b69397833e9bde874554ffb4745c27ad75566a2172e52295",
+  "report_text": "Independent audit report: all checks verified.\n",
+  "expected_report_digest": "6bc557393c4ae61aa809e6d5120cb26bc023182fdfcba227236a580888ea0a2e"
+}

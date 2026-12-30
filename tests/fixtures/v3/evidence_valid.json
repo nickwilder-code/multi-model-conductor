@@ -1,0 +1,13 @@
+{
+  "task": "api",
+  "attempt": 1,
+  "artifact": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "checks": [
+    {
+      "id": "unit",
+      "result": "pass",
+      "ref": "test-run-17"
+    }
+  ],
+  "verifier": "reviewer-1"
+}

@@ -1,0 +1,43 @@
+{
+  "run": "legacy-demo",
+  "state": {
+    "tasks": {
+      "api": {
+        "role": "backend",
+        "difficulty": 4,
+        "round": 1,
+        "depends_on": [],
+        "model": "demo-backend-v1",
+        "effort": "high",
+        "status": "running",
+        "attempts": [
+          {
+            "reserve": 500000,
+            "started": 1700000000.0,
+            "revision": null
+          }
+        ]
+      },
+      "ui": {
+        "role": "frontend",
+        "difficulty": 3,
+        "round": 1,
+        "depends_on": [
+          "api"
+        ],
+        "model": "demo-frontend-v1",
+        "effort": "medium",
+        "status": "pending",
+        "attempts": []
+      }
+    },
+    "limits": {
+      "max_cost_usd": null,
+      "max_parallel_agents": 3,
+      "max_total_tasks": 10,
+      "max_retries_per_task": 1,
+      "max_review_rounds": 2
+    },
+    "output": "normal"
+  }
+}

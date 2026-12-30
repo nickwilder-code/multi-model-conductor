@@ -1,0 +1,4 @@
+[
+  {"id":"api","role":"backend","depends_on":[],"writes":["src/api/"],"checks":["unit"]},
+  {"id":"ui","role":"frontend","depends_on":["api"],"writes":["src/ui/"],"checks":["integration"]}
+]
