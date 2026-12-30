@@ -6,7 +6,7 @@
   - Pure risk-prioritized next-action proposer (`scripts/scheduler.py`, `run_state.py next RUN`).
   - Task order schema (`writes`, `checks`), POSIX write-path conflict checks, cross-checkout canonical artifact/report digests, evidence-gated verification, and transitive invalidation scope (`scripts/contracts.py`).
   - Transactional event deduplication and optimistic sequence protection (`scripts/events.py`, `run_events` table, `--event-id`, `--expected-seq`, attempt-scoped `--attempt`).
-  - Downstream invalidation (`run_state.py invalidate RUN TASK`), `stale` / in-flight `stale_input` handling, restricted re-execution, history guard against invalidated artifacts, Phase 1 unintegrated nested-dispatch guard, installer whitelist updates, and automated regression tests (`R1`–`R12`).
+  - Downstream invalidation (`run_state.py invalidate RUN TASK`), `stale` / in-flight `stale_input` handling, restricted re-execution, transactional history sample retraction and V3 verification-record guard, `CONDUCTOR_STATE_DIR` state isolation, strict JSON duplicate-key & per-command flag guards, Phase 1 unintegrated nested-dispatch guard (`subdelegation_authorized`/`subdelegation_reason`), installer whitelist updates, and automated regression tests (`R1`–`R12`).
 - Added six workflow strategies, scoped read-only exploration, verified implementation briefs, task-specific context slices and revision tracking for resumed work.
 
 ## 2.1.0-rc.2

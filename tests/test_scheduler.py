@@ -273,3 +273,39 @@ class Scheduler(Case):
         self.assertEqual(snap, original)
         first["ready"].clear()
         self.assertEqual(snap, original)
+
+    def test_v3_verified_without_evidence_triggers_reconcile_unknown(self):
+        snap = snapshot(
+            dict(
+                api=task("verified", attempts=[dict(host_id="h1", reserve=0, actual=0)]),
+                ui=task(depends_on=["api"]),
+            )
+        )
+        snap["schema_version"] = 3
+        result = propose(snap)
+        self.assertEqual(
+            result["actions"],
+            [{"kind": "reconcile_unknown", "task": "api", "reason": "verified_without_valid_evidence"}],
+        )
+        self.assertEqual(result["ready"], [])
+
+    def test_wait_surfaces_strict_budget_exhaustion_details(self):
+        snap = snapshot(
+            dict(
+                running=task("running", attempts=[dict(host_id="h1", reserve=2000000)]),
+                pending=task(),
+            ),
+            max_cost_usd=2,
+        )
+        result = propose(snap)
+        self.assertEqual(
+            result["actions"],
+            [
+                {
+                    "kind": "wait",
+                    "task": None,
+                    "reason": "running_tasks_in_flight",
+                    "details": ["strict_budget_exhausted"],
+                }
+            ],
+        )

@@ -1151,10 +1151,18 @@ class ArtifactDigestTests(ContractsCase):
             (["src/api/"], ["README.md"]),
             (["src/api/a.py"], ["src/api/b.py"]),
             (["src/api/a.py"], ["src/api/a.py"]),
+            (["src/lib/a.py"], ["src/lib"]),
+            (["src/lib/"], ["src"]),
+            (["src/lib/"], ["src/lib"]),
+            (["a"], ["a/garbage"]),
         ]:
             with self.subTest(writes=writes, deleted=deleted):
                 with self.assertRaises(ValueError):
                     contracts.compute_artifact_digest(root, writes, deleted=deleted)
+
+        self.write_file(root, "a", "content")
+        with self.assertRaises(ValueError):
+            contracts.compute_artifact_digest(root, ["a"], deleted=["a/garbage"])
 
     def test_explicit_deleted_still_on_disk_raises(self):
         root = self.checkout("repo")
@@ -1332,6 +1340,21 @@ class AffectedTests(ContractsCase):
         before = copy.deepcopy(tasks)
         contracts.affected(tasks, "api")
         self.assertEqual(tasks, before)
+
+    def test_validate_order_non_string_keys_raise_value_error(self):
+        base = {
+            "id": "api",
+            "role": "backend",
+            "depends_on": [],
+            "writes": ["src/api/"],
+            "checks": ["unit"],
+        }
+        for bad in (
+            {**base, 42: "num"},
+            {**base, 42: "num", "extra": "str"},
+        ):
+            with self.assertRaises(ValueError):
+                contracts.validate_order(bad)
 
 
 if __name__ == "__main__":

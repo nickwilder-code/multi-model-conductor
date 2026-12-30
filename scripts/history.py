@@ -15,31 +15,88 @@ def influence(n):
     return 0 if n < 5 else 0.10 if n < 20 else 0.25 if n < 50 else 0.40
 
 
+def _valid_v3_verification(task_id, task, attempts):
+    latest = attempts[-1]
+    if not isinstance(latest, dict):
+        return False
+    if latest.get("stale_input") or latest.get("invalidated_at_seq") is not None:
+        return False
+    ver = latest.get("verification")
+    if not isinstance(ver, dict):
+        return False
+    recorded_artifact = latest.get("artifact")
+    if not isinstance(recorded_artifact, str) or len(recorded_artifact) != 64:
+        return False
+    checks = ver.get("checks")
+    task_checks = task.get("checks")
+    if (
+        not isinstance(checks, list)
+        or not checks
+        or not isinstance(task_checks, list)
+        or not task_checks
+        or len(checks) != len(task_checks)
+    ):
+        return False
+    if {c.get("id") for c in checks if isinstance(c, dict)} != set(task_checks):
+        return False
+    if any(
+        not isinstance(c, dict)
+        or set(c.keys()) != {"id", "result", "ref"}
+        or c.get("result") != "pass"
+        for c in checks
+    ):
+        return False
+    normalized = {
+        "task": ver.get("task"),
+        "attempt": ver.get("attempt"),
+        "artifact": ver.get("artifact"),
+        "checks": sorted(checks, key=lambda c: c["id"]),
+        "verifier": ver.get("verifier"),
+    }
+    expected_digest = hashlib.sha256(
+        json.dumps(
+            normalized,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return (
+        ver.get("task") == task_id
+        and ver.get("attempt") == len(attempts)
+        and ver.get("artifact") == recorded_artifact
+        and ver.get("evidence_digest") == expected_digest
+    )
+
+
 def collect(db, run):
     state = load(db, run)
     is_v3 = state.get("schema_version") == 3
     count = 0
     for task_id, t in state["tasks"].items():
         attempts = t["attempts"]
-        if not attempts:
-            continue
+        key = hashlib.sha256(json.dumps([run, task_id]).encode()).hexdigest()
         exhausted = (
             t["status"] == "failed"
             and len(attempts) > state["limits"]["max_retries_per_task"]
         )
-        if t["model"] == "unknown" or (t["status"] != "verified" and not exhausted):
-            continue
-        if is_v3 and t["status"] == "verified":
-            latest = attempts[-1]
-            if (
-                not latest.get("verification")
-                or latest.get("stale_input")
-                or latest.get("invalidated_at_seq") is not None
-            ):
+        if is_v3:
+            valid_verified = (
+                t["status"] == "verified"
+                and bool(attempts)
+                and _valid_v3_verification(task_id, t, attempts)
+            )
+            if t["status"] == "stale" or (t["status"] == "verified" and not valid_verified):
+                db.execute("DELETE FROM samples WHERE id=?", (key,))
                 continue
-        if any("actual" not in a or "seconds" not in a for a in attempts):
-            continue
-        key = hashlib.sha256(json.dumps([run, task_id]).encode()).hexdigest()
+            if not attempts or any("actual" not in a or "seconds" not in a for a in attempts):
+                continue
+            if t["model"] == "unknown" or (not valid_verified and not exhausted):
+                continue
+        else:
+            if t["model"] == "unknown" or (t["status"] != "verified" and not exhausted):
+                continue
         costs = [a["actual"] for a in attempts]
         sample = dict(
             model=canon_id(t["model"]),

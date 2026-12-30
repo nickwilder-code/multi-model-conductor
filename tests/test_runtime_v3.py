@@ -277,16 +277,20 @@ class RuntimeV3(Case):
         self.assertEqual(nxt["remaining_usd"], 1.2)
         self.assertEqual(nxt["actions"], [{"kind": "reconcile_unknown", "task": "a", "reason": "host_state_unknown"}])
 
-        # Re-dispatching a MUST fail
+        # Re-dispatching a AND direct starting independent b MUST both fail while a is unbound
         self.v3("start", "a", "--reserve", "0.80", "--event-id", "e2", "--expected-seq", "2", ok=False)
+        self.v3("start", "b", "--reserve", "0.60", "--event-id", "e2b", "--expected-seq", "2", ok=False)
+        self.assertEqual(self.v3("resume")["statuses"]["b"], "pending")
 
-        # Once bound, b can be proposed in parallel
+        # Once bound, b can be proposed and started in parallel
         self.v3("bind", "a", "--attempt", "1", "--host-id", "h-a", "--event-id", "e3", "--expected-seq", "2")
         nxt_bound = self.v3("next")
         self.assertEqual(
             nxt_bound["actions"],
             [{"kind": "propose_start", "task": "b", "reason": "dependencies_verified"}],
         )
+        started_b = self.v3("start", "b", "--reserve", "0.60", "--event-id", "e4", "--expected-seq", "3")
+        self.assertEqual(started_b["statuses"]["b"], "running")
 
     def test_r5_late_attempt1_result_cannot_overwrite_attempt2_and_settles_attempt1(self):
         """R5: attempt 1 fails with unknown cost; attempt 2 starts; late
@@ -406,6 +410,7 @@ class RuntimeV3(Case):
         # Invalidate api
         inv = self.v3("invalidate", "api", "--event-id", "inv-api", "--expected-seq", str(seq)); seq += 1
         self.assertEqual(inv["invalidated"], ["api", "review", "ui"])
+        self.assertEqual(inv["changed"], ["api", "ui"])
         self.assertEqual(inv["statuses"]["api"], "stale")
         self.assertEqual(inv["statuses"]["ui"], "running")  # still in flight!
         self.assertEqual(inv["statuses"]["review"], "pending")
@@ -421,11 +426,9 @@ class RuntimeV3(Case):
             ok=False,
         )
 
-        # History MUST NOT collect stale api as verified success
+        # Unknown-model tasks are never collected even after verification/invalidation
         self.cli("history", "collect", "r3", "--config", self.settings)
-        rep = self.cli("history", "report")
-        # Only docs (model unknown skipped) -> let's test explicit model in dedicated history test too
-        self.assertEqual(rep, [])
+        self.assertEqual(self.cli("history", "report"), [])
 
         # In-flight ui finishes -> because stale_input is set, transitions to stale (NOT completed)
         ui_done = self.v3(
@@ -536,13 +539,25 @@ class RuntimeV3(Case):
         self.assertTrue(common.config()["subdelegation"]["enabled"])
 
         init = self.init_v3()
-        self.assertFalse(init["subdelegation"]["authorized"])
-        self.assertFalse(init["subdelegation"]["ledger_integrated"])
-        self.assertIn("ledger", init["subdelegation"]["reason"])
+        self.assertFalse(init["subdelegation_authorized"])
+        self.assertEqual(
+            init["subdelegation_reason"],
+            "unintegrated_nested_dispatch_disabled_in_v3_phase1",
+        )
+
+        resumed = self.v3("resume")
+        self.assertFalse(resumed["subdelegation_authorized"])
+        self.assertEqual(
+            resumed["subdelegation_reason"],
+            "unintegrated_nested_dispatch_disabled_in_v3_phase1",
+        )
 
         nxt = self.v3("next")
-        self.assertFalse(nxt["subdelegation"]["authorized"])
-        self.assertFalse(nxt["subdelegation"]["ledger_integrated"])
+        self.assertFalse(nxt["subdelegation_authorized"])
+        self.assertEqual(
+            nxt["subdelegation_reason"],
+            "unintegrated_nested_dispatch_disabled_in_v3_phase1",
+        )
 
     def test_r12_retries_exhausted_and_all_cancelled_report_explicit_failure(self):
         """R12: retries exhausted or all tasks cancelled report failure with
@@ -579,18 +594,259 @@ class RuntimeV3(Case):
             {"id": "d", "role": "review", "depends_on": ["a"], "writes": ["src/a/"], "checks": ["u"]},
         ]
         self.init_v3(plan)
-        self.v3("start", "a", "--event-id", "e1", "--expected-seq", "1")
+        s_a = self.v3("start", "a", "--event-id", "e1", "--expected-seq", "1")
+        self.assertEqual(s_a["statuses"]["a"], "running")
         self.v3("bind", "a", "--attempt", "1", "--host-id", "ha", "--event-id", "e2", "--expected-seq", "2")
         # Conflicting b MUST fail while a is active
         self.v3("start", "b", "--event-id", "e3-b", "--expected-seq", "3", ok=False)
-        # Non-overlapping src/ab/ succeeds in parallel
-        self.v3("start", "c", "--event-id", "e3-c", "--expected-seq", "3")
-        # Complete & verify a -> now b and serial dependent d can proceed (one at a time)
-        self.v3("complete", "a", "--attempt", "1", "--artifact", ART_A, "--event-id", "e4", "--expected-seq", "4")
+        self.assertEqual(self.v3("resume")["statuses"]["b"], "pending")
+        # Non-overlapping src/ab/ succeeds in parallel and is bound
+        s_c = self.v3("start", "c", "--event-id", "e3-c", "--expected-seq", "3")
+        self.assertEqual(s_c["statuses"]["c"], "running")
+        self.v3("bind", "c", "--attempt", "1", "--host-id", "hc", "--event-id", "e4-c", "--expected-seq", "4")
+        # Complete & verify a -> now serial dependent d can start, while conflicting b stays blocked
+        self.v3("complete", "a", "--attempt", "1", "--artifact", ART_A, "--event-id", "e5", "--expected-seq", "5")
         ev_a = make_evidence("a", 1, ART_A, [{"id": "u", "result": "pass", "ref": "ref-a"}])
-        self.v3("verify", "a", "--attempt", "1", "--artifact", ART_A, "--evidence", json.dumps(ev_a), "--event-id", "e5", "--expected-seq", "5")
-        self.v3("start", "d", "--event-id", "e6", "--expected-seq", "6")
-        self.v3("start", "b", "--event-id", "e7", "--expected-seq", "7", ok=False)
+        self.v3("verify", "a", "--attempt", "1", "--artifact", ART_A, "--evidence", json.dumps(ev_a), "--event-id", "e6", "--expected-seq", "6")
+        s_d = self.v3("start", "d", "--event-id", "e7", "--expected-seq", "7")
+        self.assertEqual(s_d["statuses"]["d"], "running")
+        self.v3("bind", "d", "--attempt", "1", "--host-id", "hd", "--event-id", "e8", "--expected-seq", "8")
+        self.v3("start", "b", "--event-id", "e9", "--expected-seq", "9", ok=False)
+        self.assertEqual(self.v3("resume")["statuses"]["b"], "pending")
+
+    def test_duplicate_json_keys_rejected_in_evidence_and_plan(self):
+        """F1-M1: duplicate JSON keys cannot smuggle a passing check over a failing check."""
+        # Duplicate key in V3 init plan rejected
+        dup_plan = '[{"id":"api","id":"api","role":"backend","depends_on":[],"writes":[],"checks":["u"]}]'
+        self.v3("init", "--runtime-v3", "--plan", dup_plan, run="r-dup-plan", ok=False)
+
+        self.init_v3()
+        self.v3("start", "api", "--event-id", "e1", "--expected-seq", "1")
+        self.v3("bind", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2")
+        self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A, "--event-id", "e3", "--expected-seq", "3")
+
+        dup_evidence = (
+            '{"task":"api","attempt":1,"artifact":"' + ART_A + '",'
+            '"checks":[{"id":"unit","result":"fail","result":"pass","ref":"r1"}],'
+            '"verifier":"reviewer-1"}'
+        )
+        # Rejected inline
+        self.v3(
+            "verify", "api", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", dup_evidence, "--event-id", "e4-inline", "--expected-seq", "4",
+            ok=False,
+        )
+        # Rejected via file
+        ev_file = self.root / "dup_ev.json"
+        ev_file.write_text(dup_evidence, encoding="utf-8")
+        self.v3(
+            "verify", "api", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", str(ev_file), "--event-id", "e4-file", "--expected-seq", "4",
+            ok=False,
+        )
+        snap = self.v3("resume")
+        self.assertEqual(snap["seq"], 4)
+        self.assertEqual(snap["statuses"]["api"], "completed")
+        self.assertEqual(snap["ready"], [])
+
+    def test_history_retraction_on_invalidate_and_rollback_and_tampered_verification(self):
+        """F1-M2 / F2-Major 1 / F1-m4: pre-invalidation collected samples are
+        retracted atomically on invalidate, independent samples stay, re-verified
+        retry is recorded accurately, and malformed verification records are skipped."""
+        plan = [
+            {"id": "api", "role": "backend", "model": "demo-m1", "difficulty": 4, "effort": "high",
+             "depends_on": [], "writes": ["src/api/"], "checks": ["unit"]},
+            {"id": "ui", "role": "frontend", "model": "demo-m2", "difficulty": 3, "effort": "medium",
+             "depends_on": ["api"], "writes": ["src/ui/"], "checks": ["e2e"]},
+            {"id": "docs", "role": "implementation", "model": "demo-m3", "difficulty": 2, "effort": "low",
+             "depends_on": [], "writes": ["docs/"], "checks": ["lint"]},
+        ]
+        self.init_v3(plan, config_path=self.settings)
+
+        seq = 1
+        for tid, art, chk in [("api", ART_A, "unit"), ("ui", ART_B, "e2e"), ("docs", ART_C, "lint")]:
+            self.v3("start", tid, "--reserve", "0.2", "--event-id", f"s-{tid}", "--expected-seq", str(seq)); seq += 1
+            self.v3("bind", tid, "--attempt", "1", "--host-id", f"h-{tid}", "--event-id", f"b-{tid}", "--expected-seq", str(seq)); seq += 1
+            self.v3("complete", tid, "--attempt", "1", "--artifact", art, "--actual", "0.1", "--event-id", f"c-{tid}", "--expected-seq", str(seq)); seq += 1
+            ev = make_evidence(tid, 1, art, [{"id": chk, "result": "pass", "ref": f"r-{tid}"}])
+            self.v3("verify", tid, "--attempt", "1", "--artifact", art, "--evidence", json.dumps(ev), "--event-id", f"v-{tid}", "--expected-seq", str(seq)); seq += 1
+
+        # Collect BEFORE invalidate -> 3 samples
+        self.assertEqual(self.cli("history", "collect", "r3", "--config", self.settings)["added"], 3)
+        self.assertEqual(len(self.cli("history", "report")), 3)
+
+        # Simulated crash during invalidate rolls back BOTH runs and sample retraction
+        parser = run_state.build_parser()
+        crash_args = parser.parse_args(
+            ["invalidate", "r3", "api", "--event-id", "inv-crash", "--expected-seq", str(seq)]
+        )
+        with patch.dict(os.environ, {"HOME": str(self.root)}):
+            with patch.object(events, "record_event", side_effect=RuntimeError("crash")):
+                with self.assertRaisesRegex(RuntimeError, "crash"):
+                    run_state.execute_command(crash_args)
+        self.assertEqual(len(self.cli("history", "report")), 3)
+
+        # Real invalidate retracts api and ui samples while preserving docs
+        inv = self.v3("invalidate", "api", "--event-id", "inv-real", "--expected-seq", str(seq)); seq += 1
+        self.assertEqual(inv["invalidated"], ["api", "ui"])
+        self.assertEqual(inv["changed"], ["api", "ui"])
+        rep_after_inv = self.cli("history", "report")
+        self.assertEqual([r["model"] for r in rep_after_inv], ["demom3"])
+
+        # Re-collecting while stale adds 0
+        self.assertEqual(self.cli("history", "collect", "r3", "--config", self.settings)["added"], 0)
+
+        # Re-execute & re-verify api -> collected with retries=1, first_pass=0.0, total usd=0.25
+        self.v3("start", "api", "--reserve", "0.2", "--event-id", "s-api-2", "--expected-seq", str(seq)); seq += 1
+        self.v3("bind", "api", "--attempt", "2", "--host-id", "h-api-2", "--event-id", "b-api-2", "--expected-seq", str(seq)); seq += 1
+        self.v3("complete", "api", "--attempt", "2", "--artifact", ART_B, "--actual", "0.15", "--event-id", "c-api-2", "--expected-seq", str(seq)); seq += 1
+        ev2 = make_evidence("api", 2, ART_B, [{"id": "unit", "result": "pass", "ref": "r-api-2"}])
+        self.v3("verify", "api", "--attempt", "2", "--artifact", ART_B, "--evidence", json.dumps(ev2), "--event-id", "v-api-2", "--expected-seq", str(seq)); seq += 1
+
+        self.assertEqual(self.cli("history", "collect", "r3", "--config", self.settings)["added"], 1)
+        by_model = {r["model"]: r for r in self.cli("history", "report")}
+        self.assertEqual(by_model["demom1"]["first_pass_rate"], 0.0)
+        self.assertEqual(by_model["demom1"]["avg_retries"], 1.0)
+        self.assertAlmostEqual(by_model["demom1"]["avg_known_usd"], 0.25)
+
+        # Tampered verification record in DB is rejected by history.collect
+        conn = sqlite3.connect(self.ledger_db())
+        st = json.loads(conn.execute("SELECT data FROM runs WHERE id='r3'").fetchone()[0])
+        st["tasks"]["docs"]["attempts"][-1]["verification"] = {"artifact": "f" * 64}
+        conn.execute("UPDATE runs SET data=? WHERE id='r3'", (json.dumps(st),))
+        conn.commit()
+        conn.close()
+        self.cli("history", "collect", "r3", "--config", self.settings)
+        self.assertNotIn("demom3", {r["model"] for r in self.cli("history", "report")})
+
+    def test_cross_version_evidence_free_verified_blocked_and_state_dir_isolation(self):
+        """F2-Major 3: V3 detects verified task missing valid verification record
+        and supports CONDUCTOR_STATE_DIR isolation."""
+        self.init_v3()
+        self.v3("start", "api", "--event-id", "e1", "--expected-seq", "1")
+        self.v3("bind", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2")
+        self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A, "--event-id", "e3", "--expected-seq", "3")
+
+        # Simulate legacy CLI mutating V3 ledger to verified without verification evidence
+        conn = sqlite3.connect(self.ledger_db())
+        st = json.loads(conn.execute("SELECT data FROM runs WHERE id='r3'").fetchone()[0])
+        st["tasks"]["api"]["status"] = "verified"
+        conn.execute("UPDATE runs SET data=? WHERE id='r3'", (json.dumps(st),))
+        conn.commit()
+        conn.close()
+
+        nxt = self.v3("next")
+        self.assertEqual(
+            nxt["actions"],
+            [{"kind": "reconcile_unknown", "task": "api", "reason": "verified_without_valid_evidence"}],
+        )
+        self.assertEqual(nxt["ready"], [])
+        self.v3("start", "ui", "--event-id", "e4", "--expected-seq", "4", ok=False)
+
+        # CONDUCTOR_STATE_DIR isolates ledger file away from ~/.local/state
+        custom_state = self.root / "isolated-v3-state"
+        env = dict(os.environ, HOME=str(self.root), CONDUCTOR_STATE_DIR=str(custom_state))
+        proc = subprocess.run(
+            [
+                sys.executable, "-B", str(S / "run_state.py"),
+                "init", "iso-run", "--runtime-v3", "--plan", json.dumps(self.plan),
+            ],
+            cwd=self.root, capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((custom_state / "ledger.sqlite3").is_file())
+        # Original HOME ledger does NOT contain iso-run
+        self.v3("resume", run="iso-run", ok=False)
+
+    def test_v3_flag_whitelist_safe_evidence_file_and_leading_dash_task_id(self):
+        """F1-m1 / F1-m2 / F1-m3 / F2-Minor 5: strict flag whitelist, safe
+        evidence file loading, RecursionError guard, and --task-id for '--'."""
+        self.init_v3()
+        # Irrelevant flags rejected on V3 commands
+        self.v3("next", "--output", "compact", ok=False)
+        self.v3("start", "api", "--host-id", "h1", "--event-id", "e1", "--expected-seq", "1", ok=False)
+        self.v3("start", "api", "--actual", "0.1", "--event-id", "e1", "--expected-seq", "1", ok=False)
+        self.v3("add", "--plan", '[{"id":"d","role":"backend","depends_on":[],"writes":[],"checks":["u"]}]',
+                "--reserve", "0.1", "--event-id", "e1", "--expected-seq", "1", ok=False)
+
+        self.v3("start", "api", "--event-id", "e1", "--expected-seq", "1")
+        self.v3("bind", "api", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2")
+        self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A, "--evidence", "{}",
+                "--event-id", "e3", "--expected-seq", "3", ok=False)
+        self.v3("complete", "api", "--attempt", "1", "--artifact", ART_A,
+                "--event-id", "e3", "--expected-seq", "3")
+        self.v3("verify", "api", "--attempt", "1", "--artifact", ART_A,
+                "--evidence", json.dumps(self.evidence_valid), "--actual", "0.1",
+                "--event-id", "e4", "--expected-seq", "4", ok=False)
+
+        # Non-regular file (FIFO) and deeply nested JSON rejected cleanly without hang/traceback
+        fifo = self.root / "ev.fifo"
+        os.mkfifo(fifo)
+        self.v3(
+            "verify", "api", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", str(fifo), "--event-id", "e4-fifo", "--expected-seq", "4",
+            ok=False,
+        )
+        deep_json = "[" * 1200 + "]" * 1200
+        self.v3(
+            "verify", "api", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", deep_json, "--event-id", "e4-deep", "--expected-seq", "4",
+            ok=False,
+        )
+
+        # Leading-dash opaque task ID '--' works via --task-id=--
+        dash_plan = [{"id": "--", "role": "backend", "depends_on": [], "writes": [], "checks": ["u"]}]
+        self.init_v3(dash_plan, run="r-dash")
+        self.assertEqual(self.v3("next", run="r-dash")["actions"][0]["task"], "--")
+        started = self.v3("start", "--task-id=--", "--event-id", "d1", "--expected-seq", "1", run="r-dash")
+        self.assertEqual(started["statuses"]["--"], "running")
+        self.v3("bind", "--task-id=--", "--attempt", "1", "--host-id", "hd", "--event-id", "d2", "--expected-seq", "2", run="r-dash")
+        self.v3("complete", "--task-id=--", "--attempt", "1", "--artifact", ART_A, "--event-id", "d3", "--expected-seq", "3", run="r-dash")
+        ev_dash = make_evidence("--", 1, ART_A, [{"id": "u", "result": "pass", "ref": "rd"}])
+        verified = self.v3(
+            "verify", "--task-id=--", "--attempt", "1", "--artifact", ART_A,
+            "--evidence", json.dumps(ev_dash), "--event-id", "d4", "--expected-seq", "4",
+            run="r-dash",
+        )
+        self.assertEqual(verified["statuses"]["--"], "verified")
+
+    def test_budget_boundaries_overruns_next_readonly_and_v2_arg_tolerance(self):
+        """F2-Minor 1 / F2-Minor 6: micro-USD bounds, complete/fail/cancel overruns,
+        next read-only invariant, and V2 extra-arg tolerance."""
+        # next is strictly read-only (no seq increment, 0 event rows)
+        self.init_v3(config_path=self.settings)
+        nxt1 = self.v3("next")
+        nxt2 = self.v3("next")
+        self.assertEqual(nxt1, nxt2)
+        self.assertEqual(nxt1["seq"], 1)
+        conn = sqlite3.connect(self.ledger_db())
+        self.addCleanup(conn.close)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM run_events WHERE run='r3'").fetchone()[0], 0)
+
+        # Micro-USD boundaries: 7 decimals rejected; 1 micro-USD over cap rejected; exact cap accepted
+        self.v3("start", "api", "--reserve", "0.0000001", "--event-id", "b0", "--expected-seq", "1", ok=False)
+        self.v3("start", "api", "--reserve", "2.000001", "--event-id", "b1", "--expected-seq", "1", ok=False)
+        exact = self.v3("start", "api", "--reserve", "2.000000", "--event-id", "b2", "--expected-seq", "1")
+        self.assertEqual(exact["remaining_usd"], 0.0)
+
+        # Overrun via complete, fail, cancel each blocks new strict-cap dispatch
+        for outcome in ("complete", "fail", "cancel"):
+            rname = f"r-over-{outcome}"
+            plan = [
+                {"id": "a", "role": "backend", "depends_on": [], "writes": ["src/a/"], "checks": ["u"]},
+                {"id": "b", "role": "backend", "depends_on": [], "writes": ["src/b/"], "checks": ["u"]},
+            ]
+            self.init_v3(plan, run=rname, config_path=self.settings)
+            self.v3("start", "a", "--reserve", "0.50", "--event-id", "e1", "--expected-seq", "1", run=rname)
+            self.v3("bind", "a", "--attempt", "1", "--host-id", "h1", "--event-id", "e2", "--expected-seq", "2", run=rname)
+            extra = ["--artifact", ART_A] if outcome == "complete" else []
+            self.v3(outcome, "a", "--attempt", "1", *extra, "--actual", "0.60", "--event-id", "e3", "--expected-seq", "3", run=rname)
+            self.v3("start", "b", "--reserve", "0.10", "--event-id", "e4", "--expected-seq", "4", run=rname, ok=False)
+
+        # V2 init / add keep baseline extra-arg tolerance
+        self.cli("run_state", "init", "v2-tol", "ignored-pos", "--attempt", "1", "--plan", '[{"id":"a"}]')
+        added = self.cli("run_state", "add", "v2-tol", "ignored-pos", "--plan", '[{"id":"b"}]')
+        self.assertEqual(sorted(added["statuses"]), ["a", "b"])
 
     def test_v3_add_validates_order_and_history_excludes_stale(self):
         plan = [

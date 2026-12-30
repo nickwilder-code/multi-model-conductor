@@ -116,6 +116,20 @@ def _keys_conflict(keys_a, keys_b):
     return False
 
 
+def _is_covered_by_writes(deleted_path, normalized_writes):
+    """Directional scope check: a file spec covers only itself; a directory spec
+    (ending with '/') covers strictly nested paths beneath that directory."""
+    target = deleted_path.casefold()
+    for spec in normalized_writes:
+        if spec.endswith("/"):
+            if target.startswith(spec.casefold()):
+                return True
+        else:
+            if target == spec.casefold():
+                return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Task order schema
 # ---------------------------------------------------------------------------
@@ -125,6 +139,8 @@ def validate_order(order):
     """Validate a single V3 task order dict and return its normalized form."""
     if not isinstance(order, dict):
         raise ValueError("Task order must be an object")
+    if any(not isinstance(k, str) for k in order):
+        raise ValueError("Task order keys must be strings")
     keys = set(order.keys())
     missing = REQUIRED_ORDER_KEYS - keys
     if missing:
@@ -404,13 +420,12 @@ def compute_artifact_digest(repo_root, writes, *, deleted=None):
         else:
             _collect_file(root, spec, entries)
 
-    write_keys = _conflict_keys(normalized_writes)
     if deleted is not None:
         for item in deleted:
             path = _validate_write_path(item)
             if path.endswith("/"):
                 raise ValueError("Deleted paths must not be directories")
-            if not _keys_conflict(write_keys, _conflict_keys([path])):
+            if not _is_covered_by_writes(path, normalized_writes):
                 raise ValueError("Deleted path is not covered by writes: " + path)
             kind, _physical = _locate(root, path.split("/"))
             if kind != "missing":

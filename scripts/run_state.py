@@ -2,10 +2,12 @@
 """Transactional local ledger. Only the host can start or cancel real tasks."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 import time
 from contextlib import contextmanager
@@ -21,26 +23,66 @@ import scheduler
 ACTIVE = ("running", "blocked")
 SCALE = 1000000
 SHA256_RE = re.compile(r"[0-9a-f]{64}")
+MAX_JSON_BYTES = 2 * 1024 * 1024
 
 V3_ATTEMPT_COMMANDS = frozenset(
     {"bind", "block", "unblock", "complete", "fail", "verify", "reject", "settle"}
 )
 V3_NO_ATTEMPT_COMMANDS = frozenset({"add", "start", "invalidate"})
-V3_WRITE_FLAGS = (
-    "event_id",
-    "expected_seq",
+
+V3_ALL_OPT_FLAGS = (
     "plan",
+    "config",
     "reserve",
     "actual",
     "host_id",
     "attempt",
-    "revision",
-    "artifact",
-    "evidence",
     "findings",
     "confirmed",
     "major",
+    "expected_seq",
+    "revision",
+    "event_id",
+    "artifact",
+    "evidence",
+    "output",
 )
+
+V3_ALLOWED_FLAGS = {
+    "init": frozenset({"plan", "config", "output"}),
+    "resume": frozenset({"output"}),
+    "next": frozenset(),
+    "add": frozenset({"plan", "event_id", "expected_seq", "output"}),
+    "start": frozenset({"reserve", "revision", "event_id", "expected_seq", "output"}),
+    "bind": frozenset({"attempt", "host_id", "event_id", "expected_seq", "output"}),
+    "block": frozenset({"attempt", "event_id", "expected_seq", "output"}),
+    "unblock": frozenset({"attempt", "event_id", "expected_seq", "output"}),
+    "complete": frozenset(
+        {"attempt", "artifact", "actual", "event_id", "expected_seq", "output"}
+    ),
+    "fail": frozenset({"attempt", "actual", "event_id", "expected_seq", "output"}),
+    "cancel": frozenset({"attempt", "actual", "event_id", "expected_seq", "output"}),
+    "verify": frozenset(
+        {
+            "attempt",
+            "artifact",
+            "evidence",
+            "findings",
+            "confirmed",
+            "major",
+            "event_id",
+            "expected_seq",
+            "output",
+        }
+    ),
+    "reject": frozenset(
+        {"attempt", "findings", "confirmed", "major", "event_id", "expected_seq", "output"}
+    ),
+    "settle": frozenset({"attempt", "actual", "event_id", "expected_seq", "output"}),
+    "invalidate": frozenset({"event_id", "expected_seq", "output"}),
+}
+
+V3_SUBDELEGATION_REASON = "unintegrated_nested_dispatch_disabled_in_v3_phase1"
 
 
 def money(value):
@@ -70,22 +112,130 @@ def _require_sha256(value, label):
     return value
 
 
-def _parse_json_spec(raw, *, allow_file=False, label="input"):
+def _no_duplicate_keys_hook(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f"Duplicate JSON key: {key}")
+        obj[key] = value
+    return obj
+
+
+def _strict_json_loads(raw_text):
+    if len(raw_text.encode("utf-8")) > MAX_JSON_BYTES:
+        raise ValueError("JSON input exceeds 2 MiB limit")
+    try:
+        return json.loads(raw_text, object_pairs_hook=_no_duplicate_keys_hook)
+    except RecursionError as exc:
+        raise ValueError("JSON nesting too deep") from exc
+
+
+def _read_regular_text_file(path_str):
+    path = Path(path_str)
+    st = os.stat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError("Expected regular file for JSON input")
+    if st.st_size > MAX_JSON_BYTES:
+        raise ValueError("JSON file exceeds 2 MiB limit")
+    raw = path.read_bytes()
+    if len(raw) > MAX_JSON_BYTES:
+        raise ValueError("JSON file exceeds 2 MiB limit")
+    return raw.decode("utf-8")
+
+
+def _parse_json_spec(raw, *, allow_file=False, strict=False, label="input"):
     if raw is None:
         raise ValueError(f"Missing --{label}")
+    loader = _strict_json_loads if strict else json.loads
     if raw == "-":
-        return json.loads(sys.stdin.read())
+        text = sys.stdin.read(MAX_JSON_BYTES + 1) if strict else sys.stdin.read()
+        return loader(text)
     stripped = raw.lstrip()
     if stripped.startswith(("{", "[")):
-        return json.loads(raw)
+        return loader(raw)
     if allow_file:
-        return json.loads(Path(raw).read_text(encoding="utf-8"))
-    return json.loads(raw)
+        text = _read_regular_text_file(raw) if strict else Path(raw).read_text(encoding="utf-8")
+        return loader(text)
+    return loader(raw)
+
+
+def _host_unknown(task):
+    attempts = task.get("attempts", ())
+    return (
+        not attempts
+        or not attempts[-1].get("host_id")
+        or attempts[-1].get("host_state") == "unknown"
+        or task.get("host_state") == "unknown"
+    )
+
+
+def _is_validly_verified_v3(task_id, task):
+    if task.get("status") != "verified":
+        return False
+    attempts = task.get("attempts", ())
+    if not attempts:
+        return False
+    latest = attempts[-1]
+    if not isinstance(latest, dict):
+        return False
+    if latest.get("stale_input") or latest.get("invalidated_at_seq") is not None:
+        return False
+    ver = latest.get("verification")
+    if not isinstance(ver, dict):
+        return False
+    recorded_artifact = latest.get("artifact")
+    if not isinstance(recorded_artifact, str) or not SHA256_RE.fullmatch(recorded_artifact):
+        return False
+    checks = ver.get("checks")
+    task_checks = task.get("checks")
+    if (
+        not isinstance(checks, list)
+        or not checks
+        or not isinstance(task_checks, list)
+        or len(checks) != len(task_checks)
+    ):
+        return False
+    if {c.get("id") for c in checks if isinstance(c, dict)} != set(task_checks):
+        return False
+    if any(
+        not isinstance(c, dict)
+        or set(c.keys()) != {"id", "result", "ref"}
+        or c.get("result") != "pass"
+        for c in checks
+    ):
+        return False
+    normalized = {
+        "task": ver.get("task"),
+        "attempt": ver.get("attempt"),
+        "artifact": ver.get("artifact"),
+        "checks": sorted(checks, key=lambda c: c["id"]),
+        "verifier": ver.get("verifier"),
+    }
+    expected_digest = hashlib.sha256(
+        json.dumps(
+            normalized,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=True,
+            allow_nan=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return (
+        ver.get("task") == task_id
+        and ver.get("attempt") == len(attempts)
+        and ver.get("artifact") == recorded_artifact
+        and ver.get("evidence_digest") == expected_digest
+    )
 
 
 @contextmanager
 def database():
-    directory = Path.home() / ".local/state/multi-model-conductor"
+    env_dir = os.getenv("CONDUCTOR_STATE_DIR")
+    directory = (
+        Path(env_dir).expanduser()
+        if env_dir
+        else Path.home() / ".local/state/multi-model-conductor"
+    )
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     if directory.is_symlink():
         raise ValueError("Refusing linked state directory")
@@ -207,6 +357,7 @@ def _budget_totals(state):
 def summary(state):
     tasks = state["tasks"]
     limits = state["limits"]
+    v3 = _is_v3(state)
     _cap, spent, held, unknown, unsettled, left_micro, by_role = _budget_totals(state)
     left = None if left_micro is None else left_micro / SCALE
     ready = [
@@ -214,7 +365,10 @@ def summary(state):
         for k, t in tasks.items()
         if t["status"] in ("pending", "failed")
         and len(t["attempts"]) <= limits["max_retries_per_task"]
-        and all(tasks[d]["status"] == "verified" for d in t["depends_on"])
+        and all(
+            _is_validly_verified_v3(d, tasks[d]) if v3 else tasks[d]["status"] == "verified"
+            for d in t["depends_on"]
+        )
     ]
     return dict(
         **state,
@@ -355,6 +509,7 @@ def change_v3(state, args, parsed_evidence=None):
             raise ValueError("invalidate does not accept --attempt")
         targets = contracts.affected(state["tasks"], task_id)
         next_seq = state["seq"] + 1
+        changed = []
         for tid in targets:
             t = state["tasks"][tid]
             if t["status"] in ("completed", "verified"):
@@ -362,11 +517,14 @@ def change_v3(state, args, parsed_evidence=None):
                 t["stale_at_seq"] = next_seq
                 if t["attempts"]:
                     t["attempts"][-1]["invalidated_at_seq"] = next_seq
+                changed.append(tid)
             elif t["status"] in ACTIVE:
+                if t["attempts"] and not t["attempts"][-1].get("stale_input"):
+                    changed.append(tid)
                 if t["attempts"]:
                     t["attempts"][-1]["stale_input"] = True
                     t["attempts"][-1]["invalidated_at_seq"] = next_seq
-        return {"invalidated": targets}
+        return {"invalidated": targets, "changed": changed}
 
     if cmd == "settle":
         if (
@@ -391,13 +549,31 @@ def change_v3(state, args, parsed_evidence=None):
         )
         if state.get("overrun") and cap is not None:
             raise ValueError("Provider exceeded bound, stop dispatch")
+        active_ids = [k for k, t in state["tasks"].items() if t["status"] in ACTIVE]
+        unknown_active = [k for k in active_ids if _host_unknown(state["tasks"][k])]
+        if unknown_active:
+            raise ValueError(
+                "Unknown active host state must be reconciled before starting new tasks: "
+                + ", ".join(sorted(unknown_active))
+            )
+        corrupted_verified = [
+            k
+            for k, t in state["tasks"].items()
+            if t["status"] == "verified" and not _is_validly_verified_v3(k, t)
+        ]
+        if corrupted_verified:
+            raise ValueError(
+                "Verified task lacks valid V3 evidence and must be reconciled: "
+                + ", ".join(sorted(corrupted_verified))
+            )
         if status not in ("pending", "failed", "stale"):
             raise ValueError("Not ready, already dispatched or invalid status: " + status)
         if len(attempts) > limits["max_retries_per_task"]:
             raise ValueError("Retries exhausted")
-        if not all(state["tasks"][d]["status"] == "verified" for d in task["depends_on"]):
+        if not all(
+            _is_validly_verified_v3(d, state["tasks"][d]) for d in task["depends_on"]
+        ):
             raise ValueError("Upstream dependencies not verified")
-        active_ids = [k for k, t in state["tasks"].items() if t["status"] in ACTIVE]
         if len(active_ids) >= limits["max_parallel_agents"]:
             raise ValueError("Concurrency limit")
         for other_id in active_ids:
@@ -546,28 +722,55 @@ def _reject_v3_flags(args, message):
         raise ValueError(message)
 
 
-def _reject_write_flags(args, command):
-    for attr in V3_WRITE_FLAGS:
-        if getattr(args, attr, None) is not None:
-            raise ValueError(f"{command} is read-only and does not accept --{attr.replace('_', '-')}")
+def _enforce_v3_allowed_flags(args):
+    allowed = V3_ALLOWED_FLAGS[args.command]
+    for attr in V3_ALL_OPT_FLAGS:
+        if attr not in allowed and getattr(args, attr, None) is not None:
+            raise ValueError(
+                f"V3 {args.command} does not accept --{attr.replace('_', '-')}"
+            )
 
 
 def _v3_event_payload(args, parsed_plan=None, parsed_evidence=None):
-    return {
-        "command": args.command,
-        "task": args.task,
-        "attempt": args.attempt,
-        "reserve": money(args.reserve),
-        "actual": money(args.actual),
-        "host_id": args.host_id,
-        "revision": args.revision,
-        "artifact": args.artifact,
-        "plan": parsed_plan,
-        "evidence": parsed_evidence,
-        "findings": args.findings,
-        "confirmed": args.confirmed,
-        "major": args.major,
-    }
+    cmd = args.command
+    payload = {"command": cmd}
+    if cmd == "add":
+        payload["plan"] = parsed_plan
+        return payload
+    payload["task"] = args.task
+    if cmd == "start":
+        payload["reserve"] = money(args.reserve)
+        payload["revision"] = args.revision
+    elif cmd == "bind":
+        payload["attempt"] = args.attempt
+        payload["host_id"] = args.host_id
+    elif cmd in ("block", "unblock"):
+        payload["attempt"] = args.attempt
+    elif cmd == "complete":
+        payload["attempt"] = args.attempt
+        payload["artifact"] = args.artifact
+        payload["actual"] = money(args.actual)
+    elif cmd in ("fail", "cancel"):
+        payload["attempt"] = args.attempt
+        payload["actual"] = money(args.actual)
+    elif cmd == "verify":
+        payload["attempt"] = args.attempt
+        payload["artifact"] = args.artifact
+        payload["evidence"] = parsed_evidence
+        payload["findings"] = args.findings
+        payload["confirmed"] = args.confirmed
+        payload["major"] = args.major
+    elif cmd == "reject":
+        payload["attempt"] = args.attempt
+        payload["findings"] = args.findings
+        payload["confirmed"] = args.confirmed
+        payload["major"] = args.major
+    elif cmd == "settle":
+        payload["attempt"] = args.attempt
+        payload["actual"] = money(args.actual)
+    elif cmd == "invalidate":
+        pass
+    return payload
 
 
 def _format_output(result, output_arg, is_v3):
@@ -600,6 +803,7 @@ def build_parser():
     )
     parser.add_argument("run")
     parser.add_argument("task", nargs="?")
+    parser.add_argument("--task-id")
     for key in ["plan", "config", "reserve", "actual", "host-id"]:
         parser.add_argument("--" + key)
     for metric in ("attempt", "findings", "confirmed", "major", "expected-seq"):
@@ -613,51 +817,74 @@ def build_parser():
     return parser
 
 
+def _retract_invalidated_samples(db, run, task_ids):
+    for tid in task_ids:
+        key = hashlib.sha256(json.dumps([run, tid]).encode()).hexdigest()
+        db.execute("DELETE FROM samples WHERE id=?", (key,))
+
+
 def execute_command(args):
+    if args.task is not None and args.task_id is not None:
+        raise ValueError("Specify task either positionally or via --task-id, not both")
+    if args.task_id is not None:
+        args.task = args.task_id
+
     run = identifier(args.run)
 
     if args.command == "init":
-        if args.task is not None:
-            raise ValueError("init does not accept a task argument")
-        _reject_v3_flags(args, "init does not accept --event-id, --expected-seq, --artifact or --evidence")
-        if args.attempt is not None:
-            raise ValueError("init does not accept --attempt")
-        cfg = config(args.config)
-        plan = _parse_json_spec(args.plan, allow_file=False, label="plan")
         if args.runtime_v3:
+            if args.task is not None:
+                raise ValueError("init does not accept a task argument")
+            _enforce_v3_allowed_flags(args)
+            cfg = config(args.config)
+            plan = _parse_json_spec(args.plan, allow_file=False, strict=True, label="plan")
             state = dict(
                 schema_version=3,
                 seq=1,
                 tasks={},
                 limits=cfg["budget"],
                 output=cfg["output"],
-                subdelegation=dict(
-                    authorized=False,
-                    ledger_integrated=False,
-                    reason="nested_dispatch_not_integrated_with_ledger",
-                ),
+                subdelegation_authorized=False,
+                subdelegation_reason=V3_SUBDELEGATION_REASON,
             )
-        else:
-            state = dict(tasks={}, limits=cfg["budget"], output=cfg["output"])
+            extend(state, plan)
+            with database() as db:
+                events.ensure_events(db)
+                db.execute("INSERT INTO runs VALUES (?,?)", (run, json.dumps(state)))
+                result = summary(state)
+            return _format_output(result, args.output, True)
+
+        # V2 init path (preserve exact baseline argument tolerance)
+        _reject_v3_flags(args, "V3 flags require --runtime-v3 on init")
+        cfg = config(args.config)
+        plan = _parse_json_spec(args.plan, allow_file=False, strict=False, label="plan")
+        state = dict(tasks={}, limits=cfg["budget"], output=cfg["output"])
         extend(state, plan)
         with database() as db:
-            if args.runtime_v3:
-                events.ensure_events(db)
             db.execute("INSERT INTO runs VALUES (?,?)", (run, json.dumps(state)))
             result = summary(state)
-        return _format_output(result, args.output, bool(args.runtime_v3))
+        return _format_output(result, args.output, False)
 
     if args.runtime_v3:
         raise ValueError("--runtime-v3 is only valid on init")
 
-    parsed_plan = None
-    parsed_evidence = None
+    # Pre-read stdin/files outside the DB transaction so I/O never holds SQLite locks.
+    raw_plan = args.plan if args.command == "add" else None
+    raw_evidence = args.evidence if args.command == "verify" else None
+    v3_parsed_plan = None
+    v3_parsed_evidence = None
+    v2_parsed_plan = None
     if args.command == "add":
-        if args.task is not None:
-            raise ValueError("add does not accept a task argument")
-        parsed_plan = _parse_json_spec(args.plan, allow_file=False, label="plan")
-    elif args.command == "verify" and args.evidence is not None:
-        parsed_evidence = _parse_json_spec(args.evidence, allow_file=True, label="evidence")
+        if raw_plan is None:
+            raise ValueError("Missing --plan")
+        plan_text = sys.stdin.read() if raw_plan == "-" else raw_plan
+    else:
+        plan_text = None
+
+    if args.command == "verify" and raw_evidence is not None:
+        v3_parsed_evidence = _parse_json_spec(
+            raw_evidence, allow_file=True, strict=True, label="evidence"
+        )
 
     with database() as db:
         state = load(db, run)
@@ -669,7 +896,8 @@ def execute_command(args):
         if not is_v3:
             _reject_v3_flags(args, "V3 flags require a Runtime V3 run")
             if args.command == "add":
-                extend(state, parsed_plan)
+                v2_parsed_plan = json.loads(plan_text)
+                extend(state, v2_parsed_plan)
             elif args.command != "resume":
                 if (
                     args.command == "start"
@@ -685,23 +913,33 @@ def execute_command(args):
             return _format_output(summary(state), args.output, False)
 
         # Runtime V3 path
+        _enforce_v3_allowed_flags(args)
+
         if args.command == "resume":
             if args.task is not None:
                 raise ValueError("resume does not accept a task argument")
-            _reject_write_flags(args, "resume")
             return _format_output(summary(state), args.output, True)
 
         if args.command == "next":
             if args.task is not None:
                 raise ValueError("next does not accept a task argument")
-            _reject_write_flags(args, "next")
             proposal = scheduler.propose(summary(state))
-            proposal["subdelegation"] = dict(state.get("subdelegation", {}))
+            proposal["subdelegation_authorized"] = state.get(
+                "subdelegation_authorized", False
+            )
+            proposal["subdelegation_reason"] = state.get(
+                "subdelegation_reason", V3_SUBDELEGATION_REASON
+            )
             return proposal
 
         # V3 write command
-        if args.command != "add" and args.task is None:
+        if args.command == "add":
+            if args.task is not None:
+                raise ValueError("add does not accept a task argument")
+            v3_parsed_plan = _strict_json_loads(plan_text)
+        elif args.task is None:
             raise ValueError(f"{args.command} requires a task ID")
+
         if args.event_id is None or args.expected_seq is None:
             raise ValueError("V3 write commands require --event-id and --expected-seq")
         if args.command in V3_ATTEMPT_COMMANDS and args.attempt is None:
@@ -710,11 +948,13 @@ def execute_command(args):
             raise ValueError(f"V3 {args.command} does not accept --attempt")
         if args.command == "complete" and args.artifact is None:
             raise ValueError("V3 complete requires --artifact")
-        if args.command == "verify" and (args.artifact is None or parsed_evidence is None):
+        if args.command == "verify" and (
+            args.artifact is None or v3_parsed_evidence is None
+        ):
             raise ValueError("V3 verify requires --artifact and --evidence")
 
         events.ensure_events(db)
-        payload = _v3_event_payload(args, parsed_plan, parsed_evidence)
+        payload = _v3_event_payload(args, v3_parsed_plan, v3_parsed_evidence)
         ev = events.check_event(
             db, run, args.event_id, payload, args.expected_seq, state["seq"]
         )
@@ -723,21 +963,56 @@ def execute_command(args):
             extra = {"duplicate": True, "event_seq": ev["seq"]}
         else:
             if args.command == "add":
-                extend(state, parsed_plan)
+                extend(state, v3_parsed_plan)
             else:
-                extra = change_v3(state, args, parsed_evidence=parsed_evidence)
+                extra = change_v3(state, args, parsed_evidence=v3_parsed_evidence)
             state["seq"] += 1
             db.execute("UPDATE runs SET data=? WHERE id=?", (json.dumps(state), run))
+            if args.command == "invalidate":
+                _retract_invalidated_samples(db, run, extra["invalidated"])
             events.record_event(db, run, args.event_id, payload, state["seq"])
         result = _format_output(summary(state), args.output, True)
         result.update(extra)
         return result
 
 
+def parse_cli_args(argv=None):
+    raw = list(sys.argv[1:] if argv is None else argv)
+    filtered = []
+    explicit_task_id = None
+    i = 0
+    while i < len(raw):
+        tok = raw[i]
+        if tok == "--":
+            filtered.extend(raw[i:])
+            break
+        if tok.startswith("--task-id="):
+            if explicit_task_id is not None:
+                raise ValueError("Duplicate --task-id")
+            explicit_task_id = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if tok == "--task-id":
+            if i + 1 >= len(raw):
+                raise ValueError("--task-id requires a value")
+            if explicit_task_id is not None:
+                raise ValueError("Duplicate --task-id")
+            explicit_task_id = raw[i + 1]
+            i += 2
+            continue
+        filtered.append(tok)
+        i += 1
+    parser = build_parser()
+    args = parser.parse_args(filtered)
+    if explicit_task_id is not None:
+        args.task_id = explicit_task_id
+    return parser, args
+
+
 def main():
     parser = build_parser()
-    args = parser.parse_args()
     try:
+        parser, args = parse_cli_args()
         result = execute_command(args)
         print(json.dumps(result, indent=2))
     except (

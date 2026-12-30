@@ -13,6 +13,7 @@ This document freezes the Phase 1 Runtime V3 contract for Multi-Model Conductor.
 - In-flight V2 runs are **never silently upgraded** to V3.
 - V3-only commands (`next`, `invalidate`) MUST reject non-V3 runs with a `ValueError`.
 - Existing V2 `config/default.json` defaults are **not modified** by Phase 1. In V3 runs, unintegrated nested sub-delegation is disabled by default at runtime (`state["subdelegation_authorized"] = False`, `state["subdelegation_reason"] = "unintegrated_nested_dispatch_disabled_in_v3_phase1"`), because nested spawns are not yet wired into the shared `run` slots, attempts, and budget ledger.
+- Optional state directory isolation: setting the `CONDUCTOR_STATE_DIR` environment variable directs the SQLite ledger to that directory instead of `~/.local/state/multi-model-conductor` (useful for isolating Phase 1 V3 trials from live V2 processes without altering `HOME`). Unset preserves the exact V2 path.
 
 ---
 
@@ -89,7 +90,7 @@ Given `repo_root` (existing directory) and `writes` (validated list of repo-rela
      - If it exists as a directory: raise `ValueError("Directory path must end with '/'")`.
      - If it does not exist on disk: record `{"path": "<spec>", "sha256": null, "type": "deleted"}`.
 3. For any explicit path in `deleted`:
-   - Validate it is a valid non-directory repo-relative path covered by `writes` and does not currently exist on disk (raise `ValueError` otherwise).
+   - Validate it is a valid non-directory repo-relative path **directionally contained** within `writes` (a file spec covers only itself; a directory spec ending with `/` covers strictly nested paths beneath that directory — parent paths and fictional children beneath file specs are rejected) and does not currently exist on disk (raise `ValueError` otherwise).
    - Record `{"path": "<rel>", "sha256": null, "type": "deleted"}`.
 4. Deduplicate entries by `path` and sort lexicographically by `path`.
 5. Serialize `{"entries": sorted_entries, "kind": "files"}` via canonical JSON (`sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False`) and return `hashlib.sha256(encoded_utf8).hexdigest()`.
@@ -130,7 +131,8 @@ Validation rules (`validate_evidence`):
 - `evidence["checks"]` MUST be a non-empty list of dicts, each with exact keys `{"id", "result", "ref"}`:
   - `id` MUST match `task["checks"]` exactly (no duplicates, no missing checks, no unknown checks).
   - `result` MUST equal `"pass"`. Any `"fail"`, `"inconclusive"`, or other value is rejected.
-  - `ref` MUST be a non-empty single-line printable string (1..256 chars, stripped non-empty, no `\r`/`\n`/`\0`).
+  - `ref` MUST be a non-empty single-line printable string (1..256 chars, stripped non-empty, no `\r`/`\n`/`\0`). Prefer opaque run/check identifiers (e.g. `test-run-17`) rather than local filesystem paths or token-like strings.
+- V3 JSON parsing for `--plan` and `--evidence` MUST reject duplicate object keys at every nesting level, reject non-regular files (e.g. FIFOs/devices/directories) and files larger than 2 MiB, and surface excessive nesting as `ValueError`.
 - Only identifiers, check refs, verifier, artifact, and `evidence_digest` (SHA-256 of canonical normalized evidence JSON) are persisted. Commands or raw evidence logs are NEVER executed or stored.
 
 ---
@@ -139,15 +141,17 @@ Validation rules (`validate_evidence`):
 
 ### Read-Only Commands (do not increment `seq`)
 - `resume RUN [--output compact|normal|verbose]` — works on V2 and V3.
-- `next RUN` — requires V3 (`schema_version == 3`); passes un-trimmed `summary(state)` to `scheduler.propose` and returns the action proposal JSON.
+- `next RUN` — requires V3 (`schema_version == 3`); passes un-trimmed `summary(state)` to `scheduler.propose` and returns the action proposal JSON augmented with `subdelegation_authorized` and `subdelegation_reason`. Does not accept `--output` or write flags.
 
 ### Write Commands
 
+All V3 commands enforce a strict per-command flag whitelist (irrelevant flags are rejected rather than silently accepted or hashed into event payloads). Leading-dash opaque task IDs (such as `--`) may be passed unambiguously via `--task-id=<ID>` instead of positional `TASK`.
+
 | Command | V3 Required Flags | Attempt Scoped? | Notes |
 | --- | --- | --- | --- |
-| `init RUN` | `--runtime-v3 --plan ... [--config ...]` | No | Initializes `schema_version=3, seq=1`; fails if `RUN` exists |
+| `init RUN` | `--runtime-v3 --plan ... [--config ...]` | No | Initializes `schema_version=3, seq=1`, `subdelegation_authorized=false`, `subdelegation_reason`; fails if `RUN` exists |
 | `add RUN` | `--plan ... --event-id ID --expected-seq N` | No | Appends new V3 tasks only; never alters in-flight tasks |
-| `start RUN TASK` | `--event-id ID --expected-seq N [--reserve X] [--revision H]` | No | Starts attempt `len(attempts)+1` from `pending`, `failed`, or `stale` (if deps `verified`, retries & dispatches remain, slots free, no active write conflict, strict budget not overrun/exhausted) |
+| `start RUN TASK` | `--event-id ID --expected-seq N [--reserve X] [--revision H]` | No | Starts attempt `len(attempts)+1` from `pending`, `failed`, or `stale` only when no active task has unknown host state, no `verified` task lacks valid V3 evidence, all deps are validly verified, retries & dispatches remain, slots free, no active write conflict, and strict budget is not overrun/exhausted |
 | `bind RUN TASK` | `--attempt A --host-id H --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only when `status in ("running","blocked")` and not already bound |
 | `block RUN TASK` | `--attempt A --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only from `running`; keeps slot |
 | `unblock RUN TASK` | `--attempt A --event-id ID --expected-seq N` | Yes (`A == len(attempts)`) | Only from `blocked` |
@@ -157,7 +161,7 @@ Validation rules (`validate_evidence`):
 | `verify RUN TASK` | `--attempt A --artifact SHA256 --evidence SPEC --event-id ID --expected-seq N [--findings ...]` | Yes (`A == len(attempts)`) | Only from `completed` (forbids `stale`); validates evidence and persists normalized verification summary on attempt |
 | `reject RUN TASK` | `--attempt A --event-id ID --expected-seq N [--findings ...]` | Yes (`A == len(attempts)`) | Only from `completed`; transitions to `failed` |
 | `settle RUN TASK` | `--attempt A --actual X --event-id ID --expected-seq N` | Any past attempt `1 <= A <= len(attempts)` | Settles previously unknown (`actual is None`) charge even on superseded attempts |
-| `invalidate RUN TASK` | `--event-id ID --expected-seq N` | No | Marks `completed`/`verified` tasks in `affected(tasks, TASK)` as `stale`; marks `running`/`blocked` tasks in `affected` with `attempts[-1]["stale_input"] = True` while preserving `host_id` and reserve |
+| `invalidate RUN TASK` | `--event-id ID --expected-seq N` | No | Marks `completed`/`verified` tasks in `affected(tasks, TASK)` as `stale`, marks `running`/`blocked` tasks with `attempts[-1]["stale_input"] = True` (preserving `host_id` and reserve), retracts any previously collected `samples` for affected tasks in the same transaction, and returns both `invalidated` (affected chain) and `changed` (actually transitioned IDs) |
 
 ### Event Deduplication & Atomic Transaction Protocol
 
@@ -211,16 +215,17 @@ def propose(summary: dict) -> dict:
   - `unknown_charges`: `int` (preserved from `summary`, never zeroed to hide unknown actual costs)
   - `unsettled_reserves_usd`: `float` (preserved from `summary`)
   - `remaining_usd`: `float | None` (preserved from `summary`)
-  - `actions`: `list[dict]`, each `{"kind": str, "task": str | None, "reason": str}` (optional `"details": list[str]` for `report_failure`).
+  - `actions`: `list[dict]`, each `{"kind": str, "task": str | None, "reason": str}` (optional `"details": list[str]` on `report_failure`, and on `wait` when strict budget is exhausted or overrun).
+  - Note: `run_state.py next RUN` appends `subdelegation_authorized` and `subdelegation_reason` at top level from the V3 run state.
 - Action priority order:
-  1. `reconcile_unknown`: active tasks whose host state is unknown (missing from `tasks`, empty `attempts`, missing/empty `host_id`, or `host_state == "unknown"`). Suppresses new `reverify` and `propose_start` until unknown state is reconciled.
-  2. `reverify`: `stale` tasks whose dependencies are all `verified`, retry & dispatch & strict-budget & slot & write-conflict checks pass (sorted by ID; each claims 1 slot, 1 dispatch, and its `writes` scope).
+  1. `reconcile_unknown`: active tasks whose host state is unknown (missing from `tasks`, empty `attempts`, missing/empty `host_id`, or host-adapter-supplied `host_state == "unknown"`; cleared via `bind` or a terminal event), plus (when `schema_version == 3`) any `verified` task whose latest attempt lacks a valid V3 `verification` record (`reason="verified_without_valid_evidence"`). Suppresses new `reverify` and `propose_start` until reconciled.
+  2. `reverify`: `stale` tasks whose dependencies are all validly `verified`, retry & dispatch & strict-budget & slot & write-conflict checks pass (sorted by ID; each claims 1 slot, 1 dispatch, and its `writes` scope).
   3. `verify`: tasks in `awaiting_verification` (sorted by ID; allowed even when strict budget is exhausted or overrun).
   4. `resolve_block`: bound tasks with `status == "blocked"` (sorted by ID; still occupy concurrency slots).
   5. `propose_start`: eligible `ready` tasks (sorted by ID; filters out `stale`, unverified/blocked/failed/cancelled upstream, active & pairwise write conflicts; blocked when strict `max_cost_usd` is overrun or `remaining_usd <= 0`; capped at `min(remaining_slots, remaining_dispatches, eligible_count)`).
-  6. `wait`: emitted only when no action from (1)–(5) applies AND at least one bound `running` task is in flight.
-  7. `report_failure`: emitted when no action from (1)–(5) applies, no in-flight `running` task exists, and not all tasks are `verified` (e.g., retries exhausted on `failed` or `stale` tasks, cancelled tasks, strict budget exhausted/overrun, dispatch limit reached, or deadlock). Never waits infinitely.
-  8. `done`: emitted ONLY when `tasks` is non-empty, every task is `verified`, and no active/pending/unverified tasks exist.
+  6. `wait`: emitted only when no action from (1)–(5) applies AND at least one bound `running` task is in flight. If strict budget is exhausted or overrun, includes `details: ["strict_budget_exhausted" | "strict_budget_overrun"]`.
+  7. `report_failure`: emitted when no action from (1)–(5) applies, no in-flight `running` task exists, and not all tasks are validly `verified` (e.g., retries exhausted on `failed` or `stale` tasks, cancelled tasks, strict budget exhausted/overrun, dispatch limit reached, or deadlock). Never waits infinitely.
+  8. `done`: emitted ONLY when `tasks` is non-empty, every task is validly `verified`, and no active/pending/unverified tasks exist.
 
 ### Module C: `scripts/contracts.py`
 
@@ -285,4 +290,5 @@ All functions operate strictly within the caller's SQLite connection and transac
   - When retry or dispatch budget is exhausted, report the limit failure; never reset retry counters or invent synthetic task IDs to bypass limits.
 - History collection (`scripts/history.py`):
   - Never counts `stale` or invalidated tasks as verified successes.
-  - For V3 runs, a `verified` task is only collected if its latest attempt has a valid `verification` record and is not marked `stale_input` or `invalidated_at_seq`.
+  - `invalidate` retracts previously collected `samples` for all affected tasks within the same SQLite transaction (preserving independent tasks' samples).
+  - For V3 runs, `history.py collect` verifies that a `verified` task's latest attempt has a structurally intact, digest-verified `verification` record matching the task ID, attempt number, artifact, and all declared checks (and is not marked `stale_input` or `invalidated_at_seq`), retracting stale/invalid samples if present.
