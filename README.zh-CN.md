@@ -79,74 +79,83 @@ flowchart TD
     Branch -- "安装 / 检查 / 试用" --> Install["INSTALL.md<br/>python3 install.py check | install | verify | demo --json"]
     Install --> InstallDone["直接返回路径与状态<br/>不联网、不派发、不写账本"]
 
-    Branch -- "开发 / 排障 / 续作 / 评审" --> P1["阶段 1 · 自适应策略、只读探索与精准 Spec<br/>strategy.py 选 6 种策略；explorer 定位坐标；implementation-spec 固化契约"]
+    Branch -- "开发 / 排障 / 续作 / 评审" --> P1["阶段 1 · 自适应策略、只读探索与精准 Spec<br/>strategy.py 选 6 种策略；explorer 定位坐标；implementation-spec 固化契约、writes 与 checks"]
     P1 --> Mode{"新运行还是续作?"}
-    Mode -- "新运行" --> Init["run_state.py init / add<br/>写入私有 SQLite（锁预算、依赖、并发≤3、重试≤1、审查≤2 轮）"]
-    Mode -- "续作" --> Resume["run_state.py resume<br/>核对 host_id、--revision 与工作区（状态未知严禁重派/合入/释放预留）"]
+    Mode -- "新运行" --> Init["run_state.py init / add（可选 --runtime-v3）<br/>写入私有 SQLite 或 $CONDUCTOR_STATE_DIR（锁预算、依赖、并发≤3、重试≤1、审查≤2 轮）；V3 设 schema_version=3、seq=1 并由 contracts.py 校验 writes/checks"]
+    Mode -- "续作" --> Resume["run_state.py resume / next（V3）<br/>核对 host_id、--revision 与工作区；V3 只读 next 调 scheduler.py（状态未知严禁重派/合入/释放预留）"]
 
     Init --> P2
     Resume --> P2
 
-    subgraph P2 ["阶段 2 · 选型、上下文切片、预留与派发"]
-        Caps["读取宿主可用模型与档位<br/>（不含凭证与会话内容）"] --> Rec["scripts/recommend.py 选型<br/>双榜 6h 缓存 / --offline / --preset / --model"]
+    subgraph P2 ["阶段 2 · 动作调度、选型、上下文切片、预留与派发"]
+        Next["可选 V3 · scheduler.py next 与 events.py / contracts.py<br/>按风险优先排序动作（reconcile_unknown → reverify → verify → resolve_block → propose_start → wait → report_failure/done）；单事务校验 --event-id 去重、--expected-seq 乐观锁与 writes 写路径冲突"] --> Caps["读取宿主可用模型与档位<br/>（不含凭证与会话内容）"]
+        Caps --> Rec["scripts/recommend.py 选型<br/>双榜 6h 缓存 / --offline / --preset / --model"]
         Rec --> Jev["可选 · Jev 外部裁决<br/>默认关闭；仅显式授权后发脱敏标签"]
-        Jev --> Gate{"推荐非空且<br/>有可执行费用上界?"}
-        Gate -- "否" --> Stop["停止派发并说明缺口<br/>不静默降级、不用榜单估价担保"]
-        Gate -- "是" --> Start["handoff.py build/read --task 提取切片<br/>run_state.py start --reserve --revision 原子预留"]
-        Start --> Dispatch["宿主派发（禁广播整包；并行写必隔离 worktree）<br/>授权后子模型可开内部子代理（depth≤1、≤3）并自主选型；bind --host-id + resources.json"]
+        Jev --> Gate{"推荐非空、无未知宿主/写冲突且<br/>有可执行费用上界?"}
+        Gate -- "否" --> Stop["停止派发并说明缺口<br/>不静默降级、不忽略 seq 过期或写路径冲突、不用榜单估价担保"]
+        Gate -- "是" --> Start["handoff.py build/read --task 提取切片（>5 文件软警告）<br/>run_state.py start --reserve --revision 原子预留（V3 必带 --event-id / --expected-seq 与冲突检查）"]
+        Start --> Dispatch["宿主派发（禁广播整包；并行写必隔离 worktree）<br/>V2 授权后子模型可开内部子代理（depth≤1、≤3）；V3 首期禁用未接入账本的嵌套派发（不改 default.json）；bind --attempt --host-id + resources.json"]
     end
 
     P2 --> P3
 
-    subgraph P3 ["阶段 3 · 事件驱动等待与独立验收"]
-        Wait["等待宿主 next / 完成通知<br/>（禁止定时巡检、sleep 或轮询）"] --> Term["终态记账：complete / fail / cancel<br/>有账单传 --actual；未知费用保留预留待 settle"]
+    subgraph P3 ["阶段 3 · 事件驱动等待、幂等记账、证据验收与失效传播"]
+        Wait["等待宿主 next / 完成通知<br/>（禁止定时巡检、sleep 或轮询）"] --> Term["终态记账：complete / fail / cancel<br/>V3 须带 --attempt / --event-id / --expected-seq 及 complete --artifact；run_events 幂等去重；未知费用保留预留待 settle --attempt"]
         Term --> Verify{"主控核验产物与测试<br/>completed ≠ 验收通过"}
-        Verify -- "verify" --> Unblock["标记 verified<br/>释放下游依赖"]
+        Verify -- "verify" --> Unblock["标记 verified（V3 校验重算 --artifact 与结构化 --evidence）<br/>释放下游依赖"]
         Verify -- "reject" --> Rej["标记 failed<br/>未超重试上限才可重 start"]
+        Unblock -. "V3 invalidate RUN TASK" .-> Inv["contracts.affected 标下游 completed/verified → stale<br/>在途任务标 stale_input=true（完成转 stale，禁直接 verify）并同事务撤回已采样本"]
     end
 
     P3 --> P4
 
-    subgraph P4 ["阶段 4 · 整合、交叉审查与只读审计"]
+    subgraph P4 ["阶段 4 · 整合、交叉审查、防污染历史与只读审计"]
         Int["核实改动与工作区归属<br/>按授权整合，跑构建与测试"] --> Rev["handoff.py review（仅原始需求与契约）+ recommend.py --role review<br/>low 主控 / medium 1 人 / high 2 人跨家族 / critical 2 人+专项"]
         Rev --> RevGate{"发现 Blocker / Major?"}
-        RevGate -- "是（未超 2 轮）" --> Rework["回阶段 2 / 3 修复复测<br/>（独立审查 round）"]
-        RevGate -- "否或已达轮次上限" --> Hist["可选 · history.py collect<br/>默认关闭；同类 ≥5 条才微调排序"]
+        RevGate -- "是（未超 2 轮）" --> Rework["回阶段 2 / 3 修复复测<br/>（独立审查 round；V3 上游变更同步 invalidate 下游）"]
+        RevGate -- "否或已达轮次上限" --> Hist["可选 · history.py collect<br/>默认关闭；V3 校验存储验收摘要、拒 stale 且失效时撤回；同类 ≥5 条才微调排序"]
         Hist --> Audit["worktree_audit.py audit<br/>全程只读，不自动删树或清分支"]
         Audit --> Summary["交付汇总<br/>验收结果、子任务入口、风险、实核算费用与未知项"]
     end
 
+    Inv -. "reverify / start（未超重试上限）" .-> P2
     Rework -.-> P2
     Rej -.-> P2
 ```
 
 ### 单任务账本状态机（`run_state.py`）
 
-账本存于仓库外私有路径 `~/.local/state/multi-model-conductor/ledger.sqlite3`，通过 SQLite 事务防止并发撞车、超支和重复派发。
+账本存于仓库外私有路径 `~/.local/state/multi-model-conductor/ledger.sqlite3`（或通过 `$CONDUCTOR_STATE_DIR` 隔离），通过 SQLite 事务（`runs` + V3 `run_events`）防止并发撞车、重复通知重扣、超支和重复派发。
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending: init / add
-    pending --> running: start（依赖已 verified 且预留成功）
+    pending --> running: start（依赖已 verified、预留成功且无写冲突）
     running --> blocked: block（仍占并发槽位）
     blocked --> running: unblock
-    running --> completed: complete（不释放下游依赖）
+    running --> completed: complete（V3 须附 --artifact；不释放下游依赖）
     blocked --> completed: complete
-    completed --> verified: verify（释放下游依赖）
+    running --> stale: complete 且 stale_input=true（V3）
+    blocked --> stale: complete 且 stale_input=true（V3）
+    completed --> verified: verify（V3 须附重算 --artifact 与 --evidence；释放下游依赖）
     completed --> failed: reject
+    completed --> stale: invalidate（V3）
+    verified --> stale: invalidate（V3）
     running --> failed: fail
     blocked --> failed: fail
     failed --> running: start（未超重试上限）
+    stale --> running: start / reverify（依赖已 verified 且未超重试上限，V3）
     pending --> cancelled: cancel
     running --> cancelled: cancel
     blocked --> cancelled: cancel
     failed --> cancelled: cancel
+    stale --> cancelled: cancel（V3）
     verified --> [*]
     cancelled --> [*]
 ```
 
-- 终态记录若缺少真实账单（省略 `--actual`），整笔预留保持冻结，账单到达后通过 `settle RUN TASK --attempt N --actual AMOUNT` 补结。
-- 实付超过预留且配置了总预算上限时，账本会标记 `overrun` 并阻断后续新派发。
+- 终态记录若缺少真实账单（省略 `--actual`），整笔预留保持冻结，账单到达后通过 `settle RUN TASK --attempt N --actual AMOUNT` 补结（支持历史被替代尝试）。
+- 实付超过预留且配置了总预算上限时，账本会标记 `overrun` 并阻断后续新派发；Runtime V3 下重试/预算耗尽或死锁由 `next RUN` 显式返回 `report_failure`，且 `stale` 任务禁止跳过重跑直接 `verify`。
 
 </details>
 
@@ -190,8 +199,16 @@ python3 scripts/handoff.py review --input "$PRIVATE/pack.json"
 - [选型说明](references/routing.md) 介绍双榜百分位、能力门槛、档位和离线行为。首次动态查榜默认联网，--offline 只读缓存。缺少证据时可能不推荐任何模型。
 - [任务示例](examples/README.md) 演示前后端拆分、恢复和审查。低风险由主控验收，常规任务单审，高风险双审，极高风险增加专项验证。缺员不能宣称完成对应审查。
 - [运行账本](references/lifecycle.md) 在派发前按上界预留，失败、取消和重试都要记账。宿主无法保证单次上限时，不要承诺金额封顶。恢复时先核实宿主，禁止重复派发。
-- **可选 Runtime V3 严格模式（默认关闭）**：新建运行加 `--runtime-v3` 启用 `schema_version=3`、`seq` 乐观锁与事件去重（`scripts/events.py`）、写路径冲突与证据门控验收（`scripts/contracts.py`）、只读动作建议 `next RUN`（`scripts/scheduler.py`）与失效传播 `invalidate RUN TASK`；首期默认禁用未接入账本的嵌套派发且不修改旧版 `config/default.json`。新运行去掉 `--runtime-v3` 即可回退 V2，详见 [runtime-v3.md](references/runtime-v3.md)。
 - 历史学习默认关闭。启用后只统计用户选择采集的运行，同版本、角色、难度和档位至少五条样本才会影响综合得分。可统计、导出或预览重置。恢复账本与历史样本分开管理。
 - [工作区审计](references/audit.md) 始终只读。Jev 默认关闭。详见 [隐私说明](SECURITY.md)。
+
+### 可选 Runtime V3 严格模式（默认关闭）
+
+需要幂等事件去重、乐观锁、写路径冲突预检、产物与证据门控验收以及下游失效传播时，可在新建运行时传入 `--runtime-v3`（详见 [references/runtime-v3.md](references/runtime-v3.md)）：
+
+- `run_state.py init RUN --runtime-v3 --plan ...` 将运行初始化为 `schema_version=3`、`seq=1`，并支持通过 `CONDUCTOR_STATE_DIR` 隔离独立状态目录；未传该参数的既有 V2 运行保持原路径，绝不静默升级。
+- `run_state.py next RUN`（只读）调用 `scripts/scheduler.py` 按风险优先级建议下一步动作（`reconcile_unknown` → `reverify` → `verify` → `resolve_block` → `propose_start` → `wait` → `report_failure` / `done`）。
+- 写命令须携带 `--event-id` 与 `--expected-seq`（由 `scripts/events.py` 与 `run_events` 保障单事务去重与乐观锁），尝试级命令须携带 `--attempt`，`complete` 须附跨 checkout `--artifact` 摘要，`verify` 须校验重算 `--artifact` 与结构化 `--evidence`（`scripts/contracts.py`），`invalidate RUN TASK` 会将受影响下游标为 `stale`（在途任务标 `stale_input` 并同事务撤回已采样本）。
+- 首期在 V3 运行默认禁用未接入账本的嵌套派发（不修改 `config/default.json`）。新运行去掉 `--runtime-v3` 即可回退 V2（已在途的 V3 运行须使用配套 V3 CLI 收尾）。
 
 项目代码采用 MIT。外部数据来自 [Arena](https://huggingface.co/datasets/lmarena-ai/leaderboard-dataset) 和 [ModelDial](https://modeldial.com/leaderboard/coding)，使用条件由数据提供方规定。发行包不包含榜单快照、密钥、模型权重或用户数据。

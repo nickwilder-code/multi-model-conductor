@@ -75,74 +75,83 @@ flowchart TD
     Branch -- "Install / check / demo" --> Install["INSTALL.md<br/>python3 install.py check | install | verify | demo --json"]
     Install --> InstallDone["Return path and status<br/>No network, workers or ledger writes"]
 
-    Branch -- "Build / debug / resume / review" --> P1["Phase 1 · Adaptive strategy, exploration & precise spec<br/>strategy.py picks 1 of 6 workflows; explorer locates anchors; implementation-spec locks contracts"]
+    Branch -- "Build / debug / resume / review" --> P1["Phase 1 · Adaptive strategy, exploration & precise spec<br/>strategy.py picks 1 of 6 workflows; explorer locates anchors; implementation-spec locks contracts, writes & checks"]
     P1 --> Mode{"New run or resume?"}
-    Mode -- "New run" --> Init["run_state.py init / add<br/>Write private SQLite (budget, deps, max 3 parallel, 1 retry, 2 review rounds)"]
-    Mode -- "Resume" --> Resume["run_state.py resume<br/>Reconcile host_id, --revision & worktrees (never redispatch/merge/release unknown attempts)"]
+    Mode -- "New run" --> Init["run_state.py init / add (optional --runtime-v3)<br/>Write private SQLite or $CONDUCTOR_STATE_DIR (budget, deps, <=3 parallel, <=1 retry, <=2 review rounds); V3 locks schema_version=3, seq=1 & validates writes/checks via contracts.py"]
+    Mode -- "Resume" --> Resume["run_state.py resume / next (V3)<br/>Reconcile host_id, --revision & worktrees; V3 read-only next runs scheduler.py (never redispatch/merge/release unknown attempts)"]
 
     Init --> P2
     Resume --> P2
 
-    subgraph P2 ["Phase 2 · Route, scoped handoff, reserve & dispatch"]
-        Caps["Read host model & effort catalog<br/>(no credentials or transcripts)"] --> Rec["scripts/recommend.py<br/>Dual benchmarks (6h cache) / --offline / --preset / --model"]
+    subgraph P2 ["Phase 2 · Action scheduling, routing, scoped handoff, reserve & dispatch"]
+        Next["Optional V3 · scheduler.py next & events.py / contracts.py<br/>Risk-prioritized actions (reconcile_unknown → reverify → verify → resolve_block → propose_start → wait → report_failure / done); single-tx --event-id dedup, --expected-seq lock & writes conflict guard"] --> Caps["Read host model & effort catalog<br/>(no credentials or transcripts)"]
+        Caps --> Rec["scripts/recommend.py<br/>Dual benchmarks (6h cache) / --offline / --preset / --model"]
         Rec --> Jev["Optional · Jev decision API<br/>Off by default; redacted labels only when authorized"]
-        Jev --> Gate{"Recommendation present &<br/>enforceable cost bound?"}
-        Gate -- "No" --> Stop["Stop and explain the gap<br/>No silent downgrade or ranking-price guarantees"]
-        Gate -- "Yes" --> Start["handoff.py build/read --task scoped brief<br/>run_state.py start --reserve --revision atomic hold"]
-        Start --> Dispatch["Host dispatch (no full-pack broadcast; isolated worktree for parallel writes)<br/>When authorized, workers may spawn bounded subagents (depth<=1, <=3) with autonomous model selection; bind --host-id + resources.json"]
+        Jev --> Gate{"Recommendation present,<br/>no unknown host/write conflict &<br/>enforceable cost bound?"}
+        Gate -- "No" --> Stop["Stop and explain the gap<br/>No silent downgrade, stale seq, write conflict or ranking-price guarantees"]
+        Gate -- "Yes" --> Start["handoff.py build/read --task scoped brief (>5-file warning)<br/>run_state.py start --reserve --revision atomic hold (V3 adds --event-id, --expected-seq & conflict guard)"]
+        Start --> Dispatch["Host dispatch (no full-pack broadcast; isolated worktree for parallel writes)<br/>V2 authorized workers may spawn bounded subagents (depth<=1, <=3); V3 Phase 1 disables unintegrated nested dispatch (default.json unchanged); bind --attempt --host-id + resources.json"]
     end
 
     P2 --> P3
 
-    subgraph P3 ["Phase 3 · Event-driven wait & independent verification"]
-        Wait["Wait on host next / notifications<br/>(no polling, timers or sleeps)"] --> Term["Terminal event: complete / fail / cancel<br/>Pass --actual if billed; unknown keeps reserve for settle"]
+    subgraph P3 ["Phase 3 · Event-driven wait, idempotent ledger, evidence verification & invalidation"]
+        Wait["Wait on host next / notifications<br/>(no polling, timers or sleeps)"] --> Term["Terminal event: complete / fail / cancel<br/>V3 requires --attempt, --event-id, --expected-seq & complete --artifact; run_events deduplicates replays; unknown keeps reserve for settle --attempt"]
         Term --> Verify{"Lead verifies output & tests<br/>completed != verified"}
-        Verify -- "verify" --> Unblock["Mark verified<br/>Unlock downstream tasks"]
+        Verify -- "verify" --> Unblock["Mark verified (V3 checks recomputed --artifact & structured --evidence)<br/>Unlock downstream tasks"]
         Verify -- "reject" --> Rej["Mark failed<br/>Retry via start only if under limit"]
+        Unblock -. "V3 invalidate RUN TASK" .-> Inv["contracts.affected marks downstream completed/verified → stale<br/>In-flight tasks get stale_input=true (complete → stale, no direct verify) & retract collected samples"]
     end
 
     P3 --> P4
 
-    subgraph P4 ["Phase 4 · Integrate, cross-review & read-only audit"]
+    subgraph P4 ["Phase 4 · Integrate, cross-review, guarded history & read-only audit"]
         Int["Verify ownership & real diffs<br/>Integrate as authorized, run build & tests"] --> Rev["handoff.py review (public reqs only) + recommend.py --role review<br/>low: lead / medium: 1 / high: 2 cross-family / critical: 2 + targeted checks"]
         Rev --> RevGate{"Confirmed Blocker / Major?"}
-        RevGate -- "Yes (under 2 rounds)" --> Rework["Loop to Phase 2 / 3 to fix & re-test<br/>(new review round)"]
-        RevGate -- "No or round cap hit" --> Hist["Optional · history.py collect<br/>Off by default; >=5 matching samples to adjust scores"]
+        RevGate -- "Yes (under 2 rounds)" --> Rework["Loop to Phase 2 / 3 to fix & re-test<br/>(new review round; V3 invalidates affected downstream on upstream change)"]
+        RevGate -- "No or round cap hit" --> Hist["Optional · history.py collect<br/>Off by default; V3 validates stored verification digests, skips stale & retracts invalidated samples; >=5 matching samples to adjust scores"]
         Hist --> Audit["worktree_audit.py audit<br/>Read-only; never auto-removes worktrees or branches"]
         Audit --> Summary["Final summary<br/>Verification, links, risks, billed costs & unknowns"]
     end
 
+    Inv -. "reverify / start (under retry limit)" .-> P2
     Rework -.-> P2
     Rej -.-> P2
 ```
 
 ### Task ledger state machine (`run_state.py`)
 
-State lives outside the repository at `~/.local/state/multi-model-conductor/ledger.sqlite3` and uses SQLite transactions to prevent duplicate dispatch, race conditions and budget overruns.
+State lives outside the repository at `~/.local/state/multi-model-conductor/ledger.sqlite3` (or `$CONDUCTOR_STATE_DIR` when isolated) and uses SQLite transactions (`runs` + V3 `run_events`) to prevent duplicate dispatch, replay double-charging, race conditions and budget overruns.
 
 ```mermaid
 stateDiagram-v2
     [*] --> pending: init / add
-    pending --> running: start (deps verified & reserve held)
+    pending --> running: start (deps verified, reserve held & no write conflict)
     running --> blocked: block (holds concurrency slot)
     blocked --> running: unblock
-    running --> completed: complete (deps still locked)
+    running --> completed: complete (V3 requires --artifact; deps still locked)
     blocked --> completed: complete
-    completed --> verified: verify (unlocks dependents)
+    running --> stale: complete when stale_input (V3)
+    blocked --> stale: complete when stale_input (V3)
+    completed --> verified: verify (V3 requires recomputed --artifact & --evidence; unlocks dependents)
     completed --> failed: reject
+    completed --> stale: invalidate (V3)
+    verified --> stale: invalidate (V3)
     running --> failed: fail
     blocked --> failed: fail
     failed --> running: start (under retry limit)
+    stale --> running: start / reverify (deps verified & under retry limit, V3)
     pending --> cancelled: cancel
     running --> cancelled: cancel
     blocked --> cancelled: cancel
     failed --> cancelled: cancel
+    stale --> cancelled: cancel (V3)
     verified --> [*]
     cancelled --> [*]
 ```
 
-- When a terminal event has no confirmed invoice (omitting `--actual`), its full reserve stays held until `settle RUN TASK --attempt N --actual AMOUNT` runs.
-- If an actual charge exceeds its reserve and a hard budget cap is set, the ledger marks `overrun` and blocks new dispatches.
+- When a terminal event has no confirmed invoice (omitting `--actual`), its full reserve stays held until `settle RUN TASK --attempt N --actual AMOUNT` runs (including superseded past attempts).
+- If an actual charge exceeds its reserve and a hard budget cap is set, the ledger marks `overrun` and blocks new dispatches; in Runtime V3, exhausted retries/budget or deadlocks emit explicit `report_failure` from `next RUN`, and `stale` tasks can never be verified directly without re-execution.
 
 </details>
 
